@@ -4,13 +4,31 @@ GsiBoot by Kotlin runs an Android Generic System Image (GSI) as a userspace gues
 
 ## Build on Windows
 
-Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Put the JDK tools on PATH. The build looks for the SDK in `ANDROID_HOME` or `%LOCALAPPDATA%AndroidSdk`.
+Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Put the JDK tools on PATH. The build looks for the SDK in `ANDROID_HOME` or `%LOCALAPPDATA%\Android\Sdk`.
 
 ```powershell
 powershell -File build.ps1
 ```
 
-The script compiles the Java and ARM64 native code, packages the runtime assets, and creates a locally debug-signed `GsiBoot.apk`.
+## Build on macOS
+
+Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Make sure JDK tools are on your PATH and `ANDROID_HOME` is set (defaults to `~/Library/Android/sdk`).
+
+```bash
+chmod +x build.sh
+./build.sh
+```
+
+## Build on Linux
+
+Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Make sure JDK tools are on your PATH and `ANDROID_HOME` is set (defaults to `~/Android/Sdk`).
+
+```bash
+chmod +x build_linux.sh
+./build_linux.sh
+```
+
+The scripts compile the Java and ARM64 native code, package the runtime assets, and create a locally debug-signed `GsiBoot.apk`.
 
 ## Credit
 
