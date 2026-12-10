@@ -1,0 +1,103 @@
+name: Build GsiBoot APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Android SDK components
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+
+      - name: Set up toolchain paths
+        run: |
+          echo "BT=$ANDROID_HOME/build-tools/34.0.0" >> "$GITHUB_ENV"
+          echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+          echo "CC=$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" >> "$GITHUB_ENV"
+
+      - name: Build native helpers
+        run: |
+          set -euo pipefail
+          mkdir -p build/stub
+
+          for tool in zygote_exec apexinfo renamesoname wdfeed; do
+            "$CC" -static -O2 -o "assets/$tool" "native/$tool.c"
+          done
+
+          # binder_ndk shim (soname libbinder_ndk.so, needs renamed original libbinder_ndr.so)
+          echo 'void gsiboot_stub(void) {}' > build/stub/stub.c
+          "$CC" -shared -fPIC -nostdlib -o build/stub/libbinder_ndr.so build/stub/stub.c \
+            -Wl,-soname,libbinder_ndr.so
+          "$CC" -shared -fPIC -O2 -o assets/libbinder_ndk_shim.so native/binder_shim.c \
+            -Wl,-soname,libbinder_ndk.so -Wl,--hash-style=both -Wl,-z,max-page-size=16384 \
+            -Lbuild/stub -Wl,--no-as-needed -lbinder_ndr -ldl
+
+          # LD_PRELOAD compat bridge
+          "$CC" -shared -fPIC -O2 -o assets/libgsiboot_compat.so native/compat_preload.c -ldl -llog
+
+          # Dynamic binaries
+          "$CC" -O2 -o assets/sphalprobe native/sphalprobe.c -ldl
+          "$CC" -O2 -o assets/apexfake   native/apexfake.c   -ldl -lbinder_ndk
+          "$CC" -O2 -o assets/svckeep    native/svckeep.c    -ldl -lbinder_ndk
+          "$CC" -O2 -o assets/netperm    native/netperm.c
+          "$CC" -O2 -o assets/bpfpin     native/bpfpin.c
+
+      - name: Build probe.dex
+        run: |
+          set -euo pipefail
+          mkdir -p build/probe build/probedex
+          javac --release 8 -cp "$ANDROID_JAR" -d build/probe probe/ProbeMain.java
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output build/probedex \
+            $(find build/probe -name '*.class')
+          cp build/probedex/classes.dex assets/probe.dex
+
+      - name: Compile Java and package APK
+        run: |
+          set -euo pipefail
+          mkdir -p build/classes build/dex
+
+          javac --release 8 -cp "$ANDROID_JAR" -d build/classes $(find src -name '*.java')
+          "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output build/dex \
+            $(find build/classes -name '*.class')
+
+          # Link resources + assets (assets now include native binaries and probe.dex)
+          "$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
+            -A assets -o build/base.apk
+
+          # Add classes.dex to the APK root
+          (cd build/dex && zip -q ../base.apk classes.dex)
+
+          "$BT/zipalign" -f -p 4 build/base.apk build/aligned.apk
+
+      - name: Sign APK
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -keystore debug.keystore -storepass android \
+            -alias gsiboot -keypass android -keyalg RSA -keysize 2048 \
+            -validity 10000 -dname "CN=GsiBoot"
+          "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android \
+            --ks-key-alias gsiboot --key-pass pass:android \
+            --out GsiBoot.apk build/aligned.apk
+          "$BT/apksigner" verify --verbose GsiBoot.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GsiBoot-apk
+          path: GsiBoot.apk
+          if-no-files-found: error
