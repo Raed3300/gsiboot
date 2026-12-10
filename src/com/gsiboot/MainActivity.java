@@ -1,0 +1,1203 @@
+package com.gsiboot;
+
+import android.app.Activity;
+import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.OpenableColumns;
+import android.text.Editable;
+import android.text.InputType;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.BufferedInputStream;
+import java.io.BufferedReader;
+import java.io.FilterOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.zip.GZIPInputStream;
+
+import com.gsiboot.Widgets.Icon;
+import com.gsiboot.Widgets.M3Switch;
+import com.gsiboot.Widgets.MorphButton;
+
+public class MainActivity extends Activity {
+    private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2;
+    private static final String S = Root.STAGE;
+
+    private M3 m;
+    private final ScrollView[] scrolls = new ScrollView[3];
+    private Widgets.NavBar nav;
+    private int page = -1;
+
+    // Boot page
+    private GradientDrawable heroBg;
+    private Widgets.Cookie cookie;
+    private TextView heroChip, heroTitle, heroSub;
+    private final List<TextView> heroTexts = new ArrayList<>();
+    private final List<TextView> heroLabels = new ArrayList<>();
+    private final Map<String, TextView> stats = new LinkedHashMap<>();
+    private Widgets.Wavy wavy;
+    private MorphButton bootBtn, returnBtn, setupBtn;
+    private M3Switch shareMedia, permissive;
+    private EditText timeoutSec, sizeGb;
+    private TextView logView;
+    private ScrollView logScroll;
+
+    // Library page
+    private Picker imagePick, udPick, profilePick;
+
+    // Fixes page: overlay library (assets/overlay_library.txt): fix id -> switch, and the one-tap bundles.
+    private final Map<String, M3Switch> fixBoxes = new LinkedHashMap<>();
+    private final Map<String, String> fixRequires = new HashMap<>();
+    private final Map<String, View> fixRows = new HashMap<>();
+    private final Map<String, String> fixHay = new HashMap<>();
+    private final List<String[]> bundles = new ArrayList<>();
+    private final List<Object[]> chips = new ArrayList<>();
+    private final List<Runnable> headerUpdaters = new ArrayList<>();
+    private final List<Runnable> groupFilters = new ArrayList<>();
+    private TextView fixSummary;
+    private String filter = "";
+    private boolean fixLock;
+
+    private SharedPreferences prefs;
+    private Uri pendingOverlay;
+    private volatile boolean busy;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
+        prefs = getSharedPreferences("gsiboot", MODE_PRIVATE);
+        m = new M3(this);
+        buildUi();
+        refresh();
+    }
+
+    // ------------------------------------------------------------------ small builders
+
+    private LinearLayout.LayoutParams lp(int w, int h, float topDp) {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(w, h);
+        p.topMargin = m.dp(topDp);
+        return p;
+    }
+
+    private LinearLayout vertical() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        return l;
+    }
+
+    private LinearLayout card(int color, float radius, float padDp) {
+        LinearLayout c = vertical();
+        c.setBackground(m.shape(color, radius));
+        c.setPadding(m.dp(padDp), m.dp(padDp), m.dp(padDp), m.dp(padDp));
+        return c;
+    }
+
+    private TextView section(String t) {
+        TextView v = m.text(t, 20, m.onSurface, 750);
+        v.setPadding(m.dp(4), 0, 0, 0);
+        return v;
+    }
+
+    private LinearLayout pageBox() {
+        LinearLayout c = vertical();
+        c.setPadding(m.dp(20), m.dp(24), m.dp(20), m.dp(28));
+        return c;
+    }
+
+    private void header(LinearLayout c, String kicker, String title, String sub) {
+        TextView k = m.text(kicker, 12, m.primary, 800);
+        k.setLetterSpacing(0.16f);
+        c.addView(k);
+        c.addView(m.display(title), lp(-2, -2, 4));
+        TextView s = m.body(sub);
+        s.setTextSize(15);
+        c.addView(s, lp(-2, -2, 6));
+    }
+
+    private MorphButton btn(String label, int style, Icon icon, View.OnClickListener l) {
+        return Widgets.button(m, label, style, icon, l);
+    }
+
+    private EditText field(String text, int inputType, int widthDp) {
+        EditText e = new EditText(this);
+        e.setInputType(inputType);
+        e.setText(text);
+        e.setSingleLine(true);
+        e.setTextSize(16);
+        e.setTypeface(m.tf(500));
+        e.setTextColor(m.onSurface);
+        e.setHintTextColor(m.onSurfaceVariant);
+        e.setBackground(m.outlined(0, m.outline, 16, 1));
+        e.setPadding(m.dp(16), m.dp(12), m.dp(16), m.dp(12));
+        e.setMinWidth(m.dp(widthDp));
+        e.setGravity(Gravity.CENTER_VERTICAL);
+        return e;
+    }
+
+    private LinearLayout switchRow(String title, String sub, M3Switch sw) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout col = vertical();
+        col.addView(m.text(title, 16, m.onSurface, 600));
+        if (sub != null) col.addView(m.body(sub), lp(-2, -2, 2));
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+        sp.leftMargin = m.dp(16);
+        row.addView(sw, sp);
+        row.setOnClickListener(v -> sw.performClick());
+        return row;
+    }
+
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+
+    // ------------------------------------------------------------------ dialogs (M3: 28 dp container, text buttons)
+
+    private Dialog dialog(String title, String message, View content, String ok, Runnable onOk, String cancel) {
+        final Dialog d = new Dialog(this);
+        d.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        LinearLayout box = vertical();
+        box.setBackground(m.shape(m.containerHigh, 28));
+        box.setPadding(m.dp(24), m.dp(24), m.dp(24), m.dp(16));
+        if (title != null) box.addView(m.text(title, 24, m.onSurface, 700));
+        if (message != null) {
+            TextView t = m.body(message);
+            t.setTextSize(15);
+            box.addView(t, lp(-1, -2, 14));
+        }
+        if (content != null) box.addView(content, lp(-1, -2, 16));
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.END);
+        if (cancel != null) row.addView(btn(cancel, Widgets.TEXT, null, v -> d.dismiss()), new LinearLayout.LayoutParams(-2, m.dp(44)));
+        if (ok != null) {
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, m.dp(44));
+            p.leftMargin = m.dp(8);
+            row.addView(btn(ok, Widgets.TEXT, null, v -> { d.dismiss(); if (onOk != null) onOk.run(); }), p);
+        }
+        box.addView(row, lp(-1, -2, 20));
+        d.setContentView(box);
+        Window w = d.getWindow();
+        if (w != null) {
+            w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            int width = Math.min(getResources().getDisplayMetrics().widthPixels - m.dp(48), m.dp(560));
+            w.setLayout(width, WindowManager.LayoutParams.WRAP_CONTENT);
+            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE);
+        }
+        d.show();
+        return d;
+    }
+
+    private void confirm(String msg, Runnable ok) {
+        dialog("Are you sure?", msg, null, "Continue", ok, "Cancel");
+    }
+
+    private interface NameCb { void got(String name); }
+
+    private void ask(String title, String def, NameCb cb) {
+        EditText e = field(def, InputType.TYPE_CLASS_TEXT, 0);
+        e.setSelectAllOnFocus(true);
+        dialog(title, null, e, "OK", () -> {
+            String n = clean(e.getText().toString());
+            if (!n.isEmpty()) cb.got(n);
+        }, "Cancel");
+    }
+
+    private static String clean(String n) {
+        return n == null ? "" : n.trim().replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    // ------------------------------------------------------------------ drop-down field
+
+    /** A tap-to-choose field (replaces the platform Spinner): label, current value, chevron; a list dialog on tap. */
+    private final class Picker {
+        final LinearLayout view;
+        private final TextView value;
+        private final String title;
+        private List<String> items = new ArrayList<>();
+        private int idx = -1;
+        private final Runnable onPick;
+
+        Picker(String label, Runnable onPick) {
+            this.title = label;
+            this.onPick = onPick;
+            view = new LinearLayout(MainActivity.this);
+            view.setGravity(Gravity.CENTER_VERTICAL);
+            view.setBackground(m.outlined(0, m.outline, 18, 1));
+            view.setPadding(m.dp(18), m.dp(12), m.dp(14), m.dp(12));
+            view.setClickable(true);
+            LinearLayout col = vertical();
+            col.addView(m.text(label, 12, m.onSurfaceVariant, 600));
+            value = m.text("", 17, m.onSurface, 650);
+            col.addView(value, lp(-2, -2, 3));
+            view.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            view.addView(Widgets.iconView(m, Icon.CHEVRON, m.onSurfaceVariant, 24));
+            view.setOnClickListener(v -> show());
+            show(0);
+        }
+
+        String get() { return idx >= 0 && idx < items.size() ? items.get(idx) : ""; }
+
+        void set(List<String> list, String preferred) {
+            String keep = get();
+            items = new ArrayList<>(list);
+            if (preferred != null && items.contains(preferred)) idx = items.indexOf(preferred);
+            else if (items.contains(keep)) idx = items.indexOf(keep);
+            else idx = items.isEmpty() ? -1 : 0;
+            show(0);
+        }
+
+        void select(String name) {
+            idx = items.indexOf(name);
+            show(0);
+        }
+
+        private void show(int unused) {
+            String g = get();
+            value.setText(g.isEmpty() ? "None yet" : g);
+            value.setTextColor(g.isEmpty() ? m.onSurfaceVariant : m.onSurface);
+        }
+
+        void show() {
+            if (items.isEmpty()) { toast("Nothing here yet"); return; }
+            LinearLayout list = vertical();
+            final Dialog[] dlg = new Dialog[1];
+            for (int i = 0; i < items.size(); i++) {
+                final int at = i;
+                boolean on = i == idx;
+                LinearLayout row = new LinearLayout(MainActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+                if (on) row.setBackground(m.shape(m.secondaryContainer, 20));
+                TextView t = m.text(items.get(i), 16, on ? m.onSecondaryContainer : m.onSurface, on ? 700 : 500);
+                row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+                if (on) row.addView(Widgets.iconView(m, Icon.CHECK, m.onSecondaryContainer, 22));
+                row.setOnClickListener(v -> {
+                    idx = at;
+                    show(0);
+                    if (dlg[0] != null) dlg[0].dismiss();
+                    if (onPick != null) onPick.run();
+                });
+                list.addView(row, lp(-1, -2, i == 0 ? 0 : 4));
+            }
+            ScrollView sv = new ScrollView(MainActivity.this);
+            sv.addView(list);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
+            FrameLayout holder = new FrameLayout(MainActivity.this);
+            holder.addView(sv, new FrameLayout.LayoutParams(-1, -2));
+            dlg[0] = dialog(title, null, holder, null, null, "Close");
+        }
+    }
+
+    // ------------------------------------------------------------------ UI skeleton
+
+    private void buildUi() {
+        Window w = getWindow();
+        w.setStatusBarColor(m.surface);
+        w.setNavigationBarColor(m.container);
+        int f = w.getDecorView().getSystemUiVisibility();
+        if (!m.dark) f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        else f &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        w.getDecorView().setSystemUiVisibility(f);
+
+        LinearLayout root = vertical();
+        root.setBackgroundColor(m.surface);
+
+        FrameLayout pages = new FrameLayout(this);
+        View[] built = {buildBootPage(), buildLibraryPage(), buildFixesPage()};
+        for (int i = 0; i < 3; i++) {
+            scrolls[i] = new ScrollView(this);
+            scrolls[i].setVerticalScrollBarEnabled(false);
+            scrolls[i].setFillViewport(false);
+            scrolls[i].addView(built[i]);
+            scrolls[i].setVisibility(View.GONE);
+            pages.addView(scrolls[i], new FrameLayout.LayoutParams(-1, -1));
+        }
+        root.addView(pages, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        nav = new Widgets.NavBar(m, new String[] {"Boot", "Library", "Fixes"},
+            new int[] {Icon.POWER, Icon.LAYERS, Icon.TUNE}, i -> showPage(i, true));
+        root.addView(nav, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        showPage(prefs.getInt("page", 0), false);
+    }
+
+    private void showPage(int i, boolean animate) {
+        if (i == page) return;
+        int old = page;
+        page = i;
+        prefs.edit().putInt("page", i).apply();
+        nav.select(i, false);
+        for (int k = 0; k < 3; k++) {
+            ScrollView s = scrolls[k];
+            s.animate().cancel();
+            if (k == i) {
+                s.setVisibility(View.VISIBLE);
+                if (animate && old >= 0) {
+                    s.setAlpha(0f);
+                    s.setTranslationX(m.dp(i > old ? 28 : -28));
+                    s.animate().alpha(1f).translationX(0).setDuration(260)
+                        .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+                } else {
+                    s.setAlpha(1f);
+                    s.setTranslationX(0);
+                }
+            } else if (k == old && animate) {
+                s.animate().alpha(0f).setDuration(120).withEndAction(() -> { if (page != scrollsIndex(s)) s.setVisibility(View.GONE); }).start();
+            } else {
+                s.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private int scrollsIndex(ScrollView s) {
+        for (int k = 0; k < 3; k++) if (scrolls[k] == s) return k;
+        return -1;
+    }
+
+    // ------------------------------------------------------------------ page 1: Boot
+
+    private View buildBootPage() {
+        LinearLayout c = pageBox();
+        header(c, "GSIBOOT", "Boot", "Run another Android beside your host, with nothing flashed.");
+
+        // Status hero
+        FrameLayout hero = new FrameLayout(this);
+        heroBg = m.shape(m.primaryContainer, 40);
+        hero.setBackground(heroBg);
+        hero.setClipToOutline(true);
+        cookie = new Widgets.Cookie(this, M3.alpha(m.primary, 0.14f), 10, 0.09f);
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(m.dp(190), m.dp(190), Gravity.TOP | Gravity.END);
+        cp.topMargin = -m.dp(46);
+        cp.rightMargin = -m.dp(46);
+        hero.addView(cookie, cp);
+
+        LinearLayout hc = vertical();
+        hc.setPadding(m.dp(26), m.dp(26), m.dp(26), m.dp(24));
+        heroChip = m.text("STATUS", 11, m.onPrimaryContainer, 800);
+        heroChip.setLetterSpacing(0.14f);
+        heroChip.setPadding(m.dp(12), m.dp(6), m.dp(12), m.dp(6));
+        heroChip.setBackground(m.shape(M3.alpha(m.onPrimaryContainer, 0.12f), 14));
+        hc.addView(heroChip, new LinearLayout.LayoutParams(-2, -2));
+        heroTitle = m.text("Checking…", 34, m.onPrimaryContainer, 800);
+        hc.addView(heroTitle, lp(-2, -2, 16));
+        heroSub = m.text("", 15, m.onPrimaryContainer, 450);
+        hc.addView(heroSub, lp(-1, -2, 6));
+        heroTexts.add(heroTitle);
+        heroTexts.add(heroSub);
+        heroTexts.add(heroChip);
+
+        LinearLayout grid = vertical();
+        String[][] keys = {{"root", "Root"}, {"selinux", "SELinux"}, {"image", "System image"}, {"udata", "Userdata"},
+            {"fixes", "Fixes"}, {"overlays", "File overlays"}};
+        for (String[] k : keys) {
+            LinearLayout row = new LinearLayout(this);
+            TextView l = m.text(k[1], 14, m.onPrimaryContainer, 500);
+            TextView v = m.text("-", 14, m.onPrimaryContainer, 700);
+            v.setGravity(Gravity.END);
+            row.addView(l, new LinearLayout.LayoutParams(0, -2, 1));
+            row.addView(v, new LinearLayout.LayoutParams(0, -2, 1.6f));
+            grid.addView(row, lp(-1, -2, 9));
+            heroLabels.add(l);
+            heroTexts.add(v);
+            stats.put(k[0], v);
+        }
+        hc.addView(grid, lp(-1, -2, 20));
+        hero.addView(hc, new FrameLayout.LayoutParams(-1, -2));
+        c.addView(hero, lp(-1, -2, 22));
+
+        wavy = new Widgets.Wavy(m);
+        wavy.setVisibility(View.GONE);
+        c.addView(wavy, lp(-1, -2, 12));
+
+        bootBtn = btn("Boot guest", Widgets.FILLED, new Icon(Icon.POWER, 0), v -> confirm(
+            "This stops the current Android UI and starts the uploaded system. If it fails the app reverts "
+                + "automatically; holding power to reboot always restores the phone (nothing is flashed).",
+            () -> task("boot", this::doBoot)));
+        bootBtn.setTextSize(18);
+        c.addView(bootBtn, lp(-1, m.dp(72), 14));
+
+        LinearLayout two = new LinearLayout(this);
+        returnBtn = btn("Return to host", Widgets.TONAL, new Icon(Icon.HOME, 0), v -> task("return", this::doReturn));
+        setupBtn = btn("Check root", Widgets.OUTLINE, null, v -> task("setup", this::doSetup));
+        two.addView(returnBtn, new LinearLayout.LayoutParams(0, m.dp(56), 1.4f));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, m.dp(56), 1f);
+        sp.leftMargin = m.dp(10);
+        two.addView(setupBtn, sp);
+        c.addView(two, lp(-1, -2, 10));
+
+        // Options
+        c.addView(section("Options"), lp(-2, -2, 30));
+        LinearLayout opt = card(m.containerLow, 28, 20);
+        shareMedia = new M3Switch(m);
+        shareMedia.setChecked(prefs.getBoolean("shareMedia", false));
+        shareMedia.setListener((s, on) -> saveSettings());
+        opt.addView(switchRow("Share photos and files", "Lets the guest see the host's /data/media", shareMedia));
+        permissive = new M3Switch(m);
+        permissive.setChecked(prefs.getBoolean("permissive", true));
+        permissive.setListener((s, on) -> saveSettings());
+        opt.addView(switchRow("SELinux permissive", "While the guest runs; restored on return", permissive), lp(-1, -2, 18));
+        LinearLayout to = new LinearLayout(this);
+        to.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout tc = vertical();
+        tc.addView(m.text("Safety timeout", 16, m.onSurface, 600));
+        tc.addView(m.body("Back to the host if the guest is not up after (seconds)"), lp(-2, -2, 2));
+        to.addView(tc, new LinearLayout.LayoutParams(0, -2, 1));
+        timeoutSec = field(String.valueOf(prefs.getInt("timeout", 300)), InputType.TYPE_CLASS_NUMBER, 84);
+        timeoutSec.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-2, -2);
+        tp.leftMargin = m.dp(16);
+        to.addView(timeoutSec, tp);
+        opt.addView(to, lp(-1, -2, 18));
+        c.addView(opt, lp(-1, -2, 12));
+
+        // Activity log
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.addView(section("Activity"), new LinearLayout.LayoutParams(0, -2, 1));
+        head.addView(btn("Boot logs", Widgets.TEXT, null, v -> task("logs", () -> {
+            for (String f : new String[] {"switch.log", "takeover.log", "sf.log", "derive_classpath.log", "zygote_stderr.log", "guard.log"}) {
+                log("--- " + f);
+                log(Root.run("tail -n 40 " + S + "/" + f + " 2>&1"));
+            }
+        })), new LinearLayout.LayoutParams(-2, m.dp(40)));
+        head.addView(btn("Copy", Widgets.TEXT, null, v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("GsiBoot log", logView.getText()));
+            toast("Log copied");
+        }), new LinearLayout.LayoutParams(-2, m.dp(40)));
+        head.addView(btn("Clear", Widgets.TEXT, null, v -> logView.setText("")), new LinearLayout.LayoutParams(-2, m.dp(40)));
+        c.addView(head, lp(-1, -2, 26));
+
+        logView = new TextView(this);
+        logView.setTypeface(android.graphics.Typeface.MONOSPACE);
+        logView.setTextSize(11.5f);
+        logView.setTextColor(m.onSurface);
+        logView.setTextIsSelectable(true);
+        logView.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+        logView.setText("");
+        logScroll = new ScrollView(this);
+        logScroll.setBackground(m.shape(m.containerLow, 24));
+        logScroll.addView(logView);
+        c.addView(logScroll, lp(-1, m.dp(240), 10));
+        return c;
+    }
+
+    // ------------------------------------------------------------------ page 2: Library
+
+    private View buildLibraryPage() {
+        LinearLayout c = pageBox();
+        header(c, "STORAGE", "Library", "System images and the private storage each guest gets.");
+
+        c.addView(section("System images"), lp(-2, -2, 24));
+        LinearLayout img = card(m.containerLow, 28, 18);
+        imagePick = new Picker("System image", () -> prefs.edit().putString("image", imagePick.get()).apply());
+        img.addView(imagePick.view, new LinearLayout.LayoutParams(-1, -2));
+        Widgets.Flow imgRow = new Widgets.Flow(this, m.dp(8));
+        imgRow.addView(btn("Upload image", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> pick(PICK_SYSTEM)), new ViewGroupLP(m.dp(46)));
+        imgRow.addView(btn("Rename", Widgets.TEXT, null, v -> ask("Rename image", imagePick.get(), n ->
+            task("rename", () -> rename("images", imagePick.get(), ".raw", n, "image")))), new ViewGroupLP(m.dp(46)));
+        imgRow.addView(btn("Delete", Widgets.DANGER, null, v -> confirm("Delete the selected system image file?", () ->
+            task("delete image", () -> removeNamed("images", imagePick.get(), ".raw")))), new ViewGroupLP(m.dp(46)));
+        img.addView(imgRow, lp(-1, -2, 14));
+        c.addView(img, lp(-1, -2, 10));
+
+        c.addView(section("Private userdata"), lp(-2, -2, 28));
+        LinearLayout ud = card(m.containerLow, 28, 18);
+        ud.addView(m.body("Each guest keeps its apps, accounts and settings in its own file. Your phone's real data is never touched."));
+        udPick = new Picker("Userdata partition", () -> prefs.edit().putString("udata", udPick.get()).apply());
+        ud.addView(udPick.view, lp(-1, -2, 14));
+        LinearLayout sz = new LinearLayout(this);
+        sz.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout sc = vertical();
+        sc.addView(m.text("Size of a new partition", 15, m.onSurface, 600));
+        sc.addView(m.body("Gigabytes, stored sparse"), lp(-2, -2, 2));
+        sz.addView(sc, new LinearLayout.LayoutParams(0, -2, 1));
+        sizeGb = field(String.valueOf(prefs.getInt("sizeGb", 16)), InputType.TYPE_CLASS_NUMBER, 84);
+        sizeGb.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams zp = new LinearLayout.LayoutParams(-2, -2);
+        zp.leftMargin = m.dp(16);
+        sz.addView(sizeGb, zp);
+        ud.addView(sz, lp(-1, -2, 14));
+        Widgets.Flow udRow = new Widgets.Flow(this, m.dp(8));
+        udRow.addView(btn("New partition", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> ask("Name of the new partition", "data" + (udPick.items.size() + 1), n ->
+            task("userdata", () -> doUserdata(n)))), new ViewGroupLP(m.dp(46)));
+        udRow.addView(btn("Reset", Widgets.TEXT, null, v -> confirm(
+            "Erase the selected partition and create it fresh? Your phone's real data is not touched.",
+            () -> task("userdata", () -> doUserdata(udPick.get())))), new ViewGroupLP(m.dp(46)));
+        udRow.addView(btn("Rename", Widgets.TEXT, null, v -> ask("Rename partition", udPick.get(), n ->
+            task("rename", () -> rename("userdata", udPick.get(), ".img", n, "udata")))), new ViewGroupLP(m.dp(46)));
+        udRow.addView(btn("Delete", Widgets.DANGER, null, v -> confirm(
+            "Delete the selected userdata partition? All its apps, accounts and settings are erased and the "
+                + "space is freed. Your phone's real data and the system images are not touched.",
+            () -> task("delete userdata", () -> doDeleteUserdata(udPick.get())))), new ViewGroupLP(m.dp(46)));
+        ud.addView(udRow, lp(-1, -2, 14));
+        c.addView(ud, lp(-1, -2, 10));
+
+        c.addView(section("File overlays"), lp(-2, -2, 28));
+        LinearLayout ov = card(m.containerLow, 28, 18);
+        ov.addView(m.body("Replace one file inside the guest with your own patched jar, apk or library."));
+        Widgets.Flow ovRow = new Widgets.Flow(this, m.dp(8));
+        ovRow.addView(btn("Add file", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> pick(PICK_OVERLAY)), new ViewGroupLP(m.dp(46)));
+        ovRow.addView(btn("Clear all", Widgets.DANGER, null, v -> task("overlays", () -> {
+            Root.run("rm -rf " + S + "/overlays/* " + S + "/overlays.txt");
+            log("overlays cleared");
+        })), new ViewGroupLP(m.dp(46)));
+        ov.addView(ovRow, lp(-1, -2, 14));
+        c.addView(ov, lp(-1, -2, 10));
+        return c;
+    }
+
+    /** Layout params with the height used by the button rows. */
+    private static final class ViewGroupLP extends android.view.ViewGroup.LayoutParams {
+        ViewGroupLP(int h) { super(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, h); }
+    }
+
+    // ------------------------------------------------------------------ page 3: Fixes
+
+    private View buildFixesPage() {
+        LinearLayout c = pageBox();
+        header(c, "PATCHES", "Fixes", "Choose what is applied when the guest boots. With none selected it boots completely stock.");
+        fixSummary = m.text("", 14, m.primary, 700);
+        c.addView(fixSummary, lp(-2, -2, 12));
+
+        // Library file
+        Map<String, String> groups = new LinkedHashMap<>();
+        List<String[]> fixes = new ArrayList<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(getAssets().open("overlay_library.txt")))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                if (line.startsWith("#") || line.trim().isEmpty()) continue;
+                String[] f = line.split("\\|", -1);
+                if (f[0].equals("group") && f.length >= 3) groups.put(f[1], f[2]);
+                else if (f[0].equals("fix") && f.length >= 6) fixes.add(f);
+                else if (f[0].equals("bundle") && f.length >= 4) bundles.add(f);
+            }
+        } catch (IOException e) {
+            c.addView(m.body("overlay library missing: " + e), lp(-2, -2, 16));
+            return c;
+        }
+        for (String[] f : fixes) if (!groups.containsKey(f[2])) groups.put(f[2], "");
+
+        // Bundles
+        c.addView(section("Bundles"), lp(-2, -2, 22));
+        LinearLayout bc = card(m.containerLow, 28, 18);
+        bc.addView(m.body("A ready-made set for one phone and image. Tap to select it."));
+        Widgets.Flow flow = new Widgets.Flow(this, m.dp(8));
+        flow.addView(chip("Stock (none)", ""), new ViewGroupLP(m.dp(40)));
+        for (String[] b : bundles) flow.addView(chip(b[2], b[3]), new ViewGroupLP(m.dp(40)));
+        bc.addView(flow, lp(-1, -2, 14));
+        c.addView(bc, lp(-1, -2, 10));
+
+        // Profiles
+        c.addView(section("My profiles"), lp(-2, -2, 26));
+        LinearLayout pc = card(m.containerLow, 28, 18);
+        profilePick = new Picker("Saved profile", null);
+        reloadProfiles();
+        pc.addView(profilePick.view, new LinearLayout.LayoutParams(-1, -2));
+        Widgets.Flow pr = new Widgets.Flow(this, m.dp(8));
+        pr.addView(btn("Load", Widgets.TONAL, null, v -> {
+            String csv = profileCsv(profilePick.get());
+            if (csv != null) setSelection(csv);
+        }), new ViewGroupLP(m.dp(46)));
+        pr.addView(btn("Save current…", Widgets.TEXT, null, v -> ask("Profile name", profilePick.get(), n -> {
+            Map<String, String> mp = profiles();
+            mp.put(n, selectedFixes());
+            storeProfiles(mp);
+            reloadProfiles();
+            profilePick.select(n);
+        })), new ViewGroupLP(m.dp(46)));
+        pr.addView(btn("Delete", Widgets.DANGER, null, v -> {
+            Map<String, String> mp = profiles();
+            if (mp.remove(profilePick.get()) != null) { storeProfiles(mp); reloadProfiles(); }
+        }), new ViewGroupLP(m.dp(46)));
+        pc.addView(pr, lp(-1, -2, 14));
+        c.addView(pc, lp(-1, -2, 10));
+
+        // Search
+        c.addView(section("All fixes"), lp(-2, -2, 26));
+        LinearLayout sbox = new LinearLayout(this);
+        sbox.setGravity(Gravity.CENTER_VERTICAL);
+        sbox.setBackground(m.shape(m.containerHigh, 28));
+        sbox.setPadding(m.dp(18), 0, m.dp(18), 0);
+        sbox.addView(Widgets.iconView(m, Icon.SEARCH, m.onSurfaceVariant, 22));
+        EditText search = new EditText(this);
+        search.setHint("Search fixes");
+        search.setSingleLine(true);
+        search.setTextSize(16);
+        search.setTextColor(m.onSurface);
+        search.setHintTextColor(m.onSurfaceVariant);
+        search.setBackground(null);
+        search.setPadding(m.dp(12), m.dp(14), 0, m.dp(14));
+        search.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c2) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b2, int c2) {}
+            @Override public void afterTextChanged(Editable e) {
+                filter = e.toString().trim().toLowerCase();
+                for (Runnable r : groupFilters) r.run();
+            }
+        });
+        sbox.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(sbox, lp(-1, m.dp(56), 10));
+
+        String saved = "," + prefs.getString("overlays", "") + ",";
+        for (Map.Entry<String, String> g : groups.entrySet()) {
+            final List<String> ids = new ArrayList<>();
+            for (String[] f : fixes) if (f[2].equals(g.getKey())) ids.add(f[1]);
+            if (ids.isEmpty()) continue;
+
+            final LinearLayout gc = card(m.containerLow, 28, 6);
+            // header
+            LinearLayout hd = new LinearLayout(this);
+            hd.setGravity(Gravity.CENTER_VERTICAL);
+            hd.setPadding(m.dp(14), m.dp(14), m.dp(10), m.dp(14));
+            hd.setClickable(true);
+            hd.addView(m.text(g.getKey(), 17, m.onSurface, 700), new LinearLayout.LayoutParams(0, -2, 1));
+            final TextView badge = m.text("", 12, m.onSurfaceVariant, 700);
+            badge.setPadding(m.dp(12), m.dp(6), m.dp(12), m.dp(6));
+            hd.addView(badge, new LinearLayout.LayoutParams(-2, -2));
+            final ImageView chev = Widgets.iconView(m, Icon.CHEVRON, m.onSurfaceVariant, 24);
+            LinearLayout.LayoutParams chp = new LinearLayout.LayoutParams(m.dp(24), m.dp(24));
+            chp.leftMargin = m.dp(8);
+            hd.addView(chev, chp);
+            gc.addView(hd);
+
+            final LinearLayout body = vertical();
+            body.setPadding(m.dp(14), 0, m.dp(10), m.dp(8));
+            body.setVisibility(View.GONE);
+            if (!g.getValue().isEmpty()) body.addView(m.body(g.getValue()));
+            Widgets.Flow bar = new Widgets.Flow(this, m.dp(8));
+            bar.addView(btn("All on", Widgets.TONAL, null, v -> setGroup(ids, true)), new ViewGroupLP(m.dp(38)));
+            bar.addView(btn("All off", Widgets.TEXT, null, v -> setGroup(ids, false)), new ViewGroupLP(m.dp(38)));
+            body.addView(bar, lp(-1, -2, 10));
+
+            for (String[] f : fixes) {
+                if (!f[2].equals(g.getKey())) continue;
+                final String id = f[1];
+                M3Switch sw = new M3Switch(m);
+                sw.setChecked(saved.contains("," + id + ","));
+                sw.setListener((s, on) -> fixChanged(id, on));
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, m.dp(12), 0, m.dp(12));
+                LinearLayout col = vertical();
+                col.addView(m.text(f[3], 15, m.onSurface, 650));
+                col.addView(m.body(f[4]), lp(-1, -2, 3));
+                row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+                LinearLayout.LayoutParams swp = new LinearLayout.LayoutParams(-2, -2);
+                swp.leftMargin = m.dp(14);
+                row.addView(sw, swp);
+                row.setOnClickListener(v -> sw.performClick());
+                body.addView(row, lp(-1, -2, 2));
+                fixBoxes.put(id, sw);
+                fixRequires.put(id, f[5]);
+                fixRows.put(id, row);
+                fixHay.put(id, (f[1] + " " + f[3] + " " + f[4]).toLowerCase());
+            }
+            gc.addView(body);
+
+            final Runnable update = () -> {
+                int on = 0;
+                for (String id : ids) if (fixBoxes.get(id).isChecked()) on++;
+                badge.setText(on + " / " + ids.size());
+                badge.setTextColor(on > 0 ? m.onPrimaryContainer : m.onSurfaceVariant);
+                badge.setBackground(m.shape(on > 0 ? m.primaryContainer : m.containerHighest, 14));
+            };
+            hd.setOnClickListener(v -> {
+                boolean open = body.getVisibility() != View.VISIBLE;
+                body.setVisibility(open ? View.VISIBLE : View.GONE);
+                chev.animate().rotation(open ? 180f : 0f).setDuration(240).start();
+            });
+            groupFilters.add(() -> {
+                boolean any = false;
+                for (String id : ids) {
+                    boolean show = filter.isEmpty() || fixHay.get(id).contains(filter);
+                    fixRows.get(id).setVisibility(show ? View.VISIBLE : View.GONE);
+                    any |= show;
+                }
+                gc.setVisibility(any ? View.VISIBLE : View.GONE);
+                if (!filter.isEmpty() && any) {
+                    body.setVisibility(View.VISIBLE);
+                    chev.setRotation(180f);
+                }
+            });
+            headerUpdaters.add(update);
+            update.run();
+            c.addView(gc, lp(-1, -2, 10));
+        }
+        refreshGroupHeaders();
+        return c;
+    }
+
+    private TextView chip(String label, String csv) {
+        TextView t = m.text(label, 14, m.onSurfaceVariant, 600);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(m.dp(16), 0, m.dp(16), 0);
+        t.setClickable(true);
+        t.setOnClickListener(v -> setSelection(csv));
+        chips.add(new Object[] {t, csv});
+        return t;
+    }
+
+    private void updateChips() {
+        String cur = selectedFixes();
+        for (Object[] ch : chips) {
+            TextView t = (TextView) ch[0];
+            boolean on = sameSet(cur, (String) ch[1]);
+            t.setBackground(on ? m.shape(m.secondaryContainer, 14) : m.outlined(0, m.outlineVariant, 14, 1));
+            t.setTextColor(on ? m.onSecondaryContainer : m.onSurfaceVariant);
+            t.setTypeface(m.tf(on ? 750 : 600));
+        }
+    }
+
+    private static boolean sameSet(String a, String b) {
+        java.util.Set<String> x = new java.util.HashSet<>(), y = new java.util.HashSet<>();
+        for (String s : a.split(",")) if (!s.isEmpty()) x.add(s);
+        for (String s : b.split(",")) if (!s.isEmpty()) y.add(s);
+        return x.equals(y);
+    }
+
+    // ------------------------------------------------------------------ profiles + selection (logic unchanged)
+
+    /** Profiles are stored in prefs as "name=csv" lines. */
+    private Map<String, String> profiles() {
+        Map<String, String> mp = new LinkedHashMap<>();
+        for (String l : prefs.getString("profiles", "").split("\n")) {
+            int i = l.indexOf('=');
+            if (i > 0) mp.put(l.substring(0, i), l.substring(i + 1));
+        }
+        return mp;
+    }
+
+    private void storeProfiles(Map<String, String> mp) {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, String> e : mp.entrySet()) sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+        prefs.edit().putString("profiles", sb.toString()).apply();
+    }
+
+    private String profileCsv(String name) { return profiles().get(name); }
+
+    private void reloadProfiles() {
+        profilePick.set(new ArrayList<>(profiles().keySet()), null);
+    }
+
+    private void refreshGroupHeaders() {
+        for (Runnable r : headerUpdaters) r.run();
+        int on = 0;
+        for (M3Switch s : fixBoxes.values()) if (s.isChecked()) on++;
+        if (fixSummary != null) fixSummary.setText(on + " of " + fixBoxes.size() + " fixes enabled");
+        updateChips();
+    }
+
+    private void setGroup(List<String> ids, boolean on) {
+        fixLock = true;
+        for (String id : ids) fixBoxes.get(id).setChecked(on);
+        fixLock = false;
+        for (String id : ids) fixChanged(id, on);
+        refreshGroupHeaders();
+        saveSettings();
+    }
+
+    private void setSelection(String csv) {
+        fixLock = true;
+        String wanted = "," + csv + ",";
+        for (Map.Entry<String, M3Switch> e : fixBoxes.entrySet()) {
+            e.getValue().setChecked(wanted.contains("," + e.getKey() + ","));
+        }
+        fixLock = false;
+        refreshGroupHeaders();
+        saveSettings();
+    }
+
+    /** Turning a fix on also turns on what it needs; turning one off turns off what needs it. */
+    private void fixChanged(String id, boolean on) {
+        if (fixLock) return;
+        fixLock = true;
+        for (Map.Entry<String, String> e : fixRequires.entrySet()) {
+            if (on && e.getKey().equals(id)) {
+                for (String d : e.getValue().split(",")) if (fixBoxes.containsKey(d)) fixBoxes.get(d).setChecked(true);
+            } else if (!on && ("," + e.getValue() + ",").contains("," + id + ",")) {
+                fixBoxes.get(e.getKey()).setChecked(false);
+            }
+        }
+        fixLock = false;
+        refreshGroupHeaders();
+        saveSettings();
+    }
+
+    private String selectedFixes() {
+        StringBuilder sb = new StringBuilder();
+        for (Map.Entry<String, M3Switch> e : fixBoxes.entrySet()) {
+            if (e.getValue().isChecked()) sb.append(sb.length() > 0 ? "," : "").append(e.getKey());
+        }
+        return sb.toString();
+    }
+
+    // ------------------------------------------------------------------ tasks, log, settings
+
+    private void log(String s) {
+        runOnUiThread(() -> {
+            logView.append(s + "\n");
+            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+        });
+    }
+
+    /** Runs on a worker thread; only one at a time. */
+    private void task(String name, ThrowingRunnable r) {
+        if (busy) { log("busy, wait for the current task"); return; }
+        busy = true;
+        setBusyUi(true);
+        saveSettings();
+        new Thread(() -> {
+            try { r.run(); }
+            catch (Throwable t) { log(name + " failed: " + t); }
+            finally { busy = false; runOnUiThread(() -> { setBusyUi(false); refresh(); }); }
+        }).start();
+    }
+
+    private void setBusyUi(boolean on) {
+        runOnUiThread(() -> {
+            wavy.setVisibility(on ? View.VISIBLE : View.GONE);
+            cookie.setSpinning(on || cookieRunning);
+            float a = on ? 0.55f : 1f;
+            bootBtn.setAlpha(a);
+            returnBtn.setAlpha(a);
+            setupBtn.setAlpha(a);
+        });
+    }
+
+    private interface ThrowingRunnable { void run() throws Exception; }
+
+    private boolean cookieRunning;
+
+    private void saveSettings() {
+        if (sizeGb == null || timeoutSec == null || shareMedia == null) return;
+        int gb = parse(sizeGb, 16), to = parse(timeoutSec, 300);
+        prefs.edit().putInt("sizeGb", gb).putInt("timeout", to)
+            .putBoolean("shareMedia", shareMedia.isChecked())
+            .putBoolean("permissive", permissive.isChecked())
+            .putString("overlays", selectedFixes()).apply();
+    }
+
+    @Override protected void onPause() {
+        saveSettings();
+        super.onPause();
+    }
+
+    private static int parse(EditText e, int def) {
+        try { return Math.max(1, Integer.parseInt(e.getText().toString().trim())); }
+        catch (NumberFormatException ex) { return def; }
+    }
+
+    private List<String> listNames(String dir, String ext) {
+        String ls = Root.run("ls " + S + "/" + dir + " 2>/dev/null");
+        List<String> names = new ArrayList<>();
+        for (String f : ls.split("\\s+")) if (f.endsWith(ext)) names.add(f.substring(0, f.length() - ext.length()));
+        return names;
+    }
+
+    private void refresh() {
+        final String fixSel = selectedFixes();
+        new Thread(() -> {
+            boolean root = Root.available();
+            migrateLegacy();
+            final List<String> imgs = listNames("images", ".raw"), uds = listNames("userdata", ".img");
+            String si = prefs.getString("image", ""), su = prefs.getString("udata", "");
+            if (si.isEmpty() || !imgs.contains(si)) si = imgs.isEmpty() ? "" : imgs.get(0);
+            if (su.isEmpty() || !uds.contains(su)) su = uds.isEmpty() ? "" : uds.get(0);
+            String sys = si.isEmpty() ? "" : Root.run("ls -l " + S + "/images/" + si + ".raw 2>/dev/null | awk '{print $5}'");
+            String ud = su.isEmpty() ? "" : Root.run("ls -l " + S + "/userdata/" + su + ".img 2>/dev/null | awk '{print $5}'");
+            final String fsi = si, fsu = su;
+            String ov = Root.run("grep -c . " + S + "/overlays.txt 2>/dev/null");
+            String up = Root.run("pidof zygote_exec");
+            String se = Root.run("getenforce");
+            final int nOn = fixSel.isEmpty() ? 0 : fixSel.split(",").length;
+            final boolean running = !up.isEmpty();
+            final String fsys = size(sys), fud = size(ud), fov = ov.matches("\\d+") ? ov : "0", fse = se;
+            final boolean froot = root;
+            runOnUiThread(() -> {
+                imagePick.set(imgs, prefs.getString("image", ""));
+                udPick.set(uds, prefs.getString("udata", ""));
+                showStatus(froot, running, fse, fsi, fsys, fsu, fud, nOn, fov);
+            });
+        }).start();
+    }
+
+    private void showStatus(boolean root, boolean running, String se, String img, String imgSize,
+                            String ud, String udSize, int fixOn, String overlays) {
+        int bg, fg, dummy;
+        String title, sub, chipT;
+        if (!root) {
+            bg = m.errorContainer; fg = m.onErrorContainer;
+            chipT = "NO ROOT"; title = "Root needed";
+            sub = "Open KernelSU, grant superuser to GsiBoot, then tap Check root.";
+        } else if (running) {
+            bg = m.tertiaryContainer; fg = m.onTertiaryContainer;
+            chipT = "RUNNING"; title = "Guest is running";
+            sub = "Tap Return to host when you are done.";
+        } else {
+            bg = m.primaryContainer; fg = m.onPrimaryContainer;
+            chipT = "READY";
+            title = img.isEmpty() ? "Add an image" : "Ready to boot";
+            sub = img.isEmpty() ? "Upload a system image in Library to get started."
+                : img + (ud.isEmpty() ? "" : "  ·  " + ud);
+        }
+        heroBg.setColor(bg);
+        for (TextView t : heroTexts) t.setTextColor(fg);
+        for (TextView t : heroLabels) t.setTextColor(M3.alpha(fg, 0.72f));
+        heroChip.setBackground(m.shape(M3.alpha(fg, 0.12f), 14));
+        cookie.setColor(M3.alpha(fg, 0.12f));
+        cookieRunning = running;
+        cookie.setSpinning(running || busy);
+        heroChip.setText(chipT);
+        heroTitle.setText(title);
+        heroSub.setText(sub);
+        stats.get("root").setText(root ? "OK" : "Not available");
+        stats.get("selinux").setText(se);
+        stats.get("image").setText(img.isEmpty() ? "none" : img + " · " + imgSize);
+        stats.get("udata").setText(ud.isEmpty() ? "none" : ud + " · " + udSize);
+        stats.get("fixes").setText(fixOn + " of " + fixBoxes.size() + " enabled");
+        stats.get("overlays").setText(overlays);
+    }
+
+    private static String size(String bytes) {
+        try { return String.format("%.2f GB", Long.parseLong(bytes.trim()) / 1073741824.0); }
+        catch (NumberFormatException e) { return "none"; }
+    }
+
+    // --------------------------------------------------------------- actions (logic unchanged)
+
+    private void pick(int code) {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        startActivityForResult(i, code);
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        if (req == PICK_SYSTEM) {
+            String base = clean(displayName(uri).replaceAll("\\.(img|gz|raw|bin)", ""));
+            ask("Name for this system image", base.isEmpty() ? "image" : base,
+                n -> task("import", () -> importSystem(uri, n)));
+        } else if (req == PICK_OVERLAY) {
+            pendingOverlay = uri;
+            EditText target = field("", InputType.TYPE_CLASS_TEXT, 0);
+            target.setHint("/system/framework/services.jar");
+            dialog("Path inside the guest this file replaces", null, target, "Add", () -> {
+                String t = target.getText().toString().trim();
+                task("overlay", () -> addOverlay(uri, t));
+            }, "Cancel");
+        }
+    }
+
+    private String displayName(Uri u) {
+        try (Cursor c = getContentResolver().query(u, null, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (i >= 0) return c.getString(i);
+            }
+        }
+        return "file";
+    }
+
+    private void rename(String dir, String from, String ext, String to, String pref) {
+        if (from.isEmpty()) return;
+        Root.run("[ -e " + S + "/" + dir + "/" + to + ext + " ] || mv " + S + "/" + dir + "/" + from + ext
+            + " " + S + "/" + dir + "/" + to + ext);
+        if (from.equals(prefs.getString(pref, ""))) prefs.edit().putString(pref, to).apply();
+        log("renamed " + from + " -> " + to);
+    }
+
+    private void removeNamed(String dir, String name, String ext) {
+        if (name.isEmpty()) return;
+        if (!Root.run("pidof zygote_exec").isEmpty()) { log("the guest is running: use RETURN TO HOST first"); return; }
+        Root.run("rm -f " + S + "/" + dir + "/" + name + ext);
+        log("deleted " + name);
+    }
+
+    /** Moves the single-file layout of older versions into the named libraries. */
+    private void migrateLegacy() {
+        if (!Root.run("pidof zygote_exec").isEmpty()) return;
+        Root.run("mkdir -p " + S + "/images " + S + "/userdata; "
+            + "[ -f " + S + "/system.raw ] && [ ! -e " + S + "/images/default.raw ] && mv " + S + "/system.raw " + S + "/images/default.raw; "
+            + "[ -f " + S + "/userdata.img ] && [ ! -e " + S + "/userdata/default.img ] && mv " + S + "/userdata.img " + S + "/userdata/default.img");
+    }
+
+    private void doSetup() throws Exception {
+        if (!Root.available()) {
+            log("No root shell. Open KernelSU, grant superuser to GsiBoot, then retry.");
+            return;
+        }
+        log("root OK: " + Root.run("id"));
+        log("busybox: " + Root.run("test -x " + Root.BB + " && echo present || echo MISSING"));
+        log("mke2fs: " + Root.run("which mke2fs || echo MISSING"));
+        Root.installScripts(this, this::log);
+        log("setup done");
+    }
+
+    /** Streams the picked file into system.raw, expanding sparse/gzip on the way. */
+    private void importSystem(Uri uri, String imgName) throws Exception {
+        String name = displayName(uri);
+        log("importing " + name + " (this takes a few minutes)");
+        InputStream in = new BufferedInputStream(getContentResolver().openInputStream(uri), 1 << 20);
+        in.mark(8);
+        byte[] mg = new byte[6];
+        int got = in.read(mg);
+        in.reset();
+        if (got >= 6 && (mg[0] & 0xff) == 0xFD && mg[1] == '7' && mg[2] == 'z') {
+            throw new IOException("xz compressed: extract it on your PC first (7-zip), then upload the .img");
+        }
+        if (got >= 2 && (mg[0] & 0xff) == 0x1F && (mg[1] & 0xff) == 0x8B) {
+            log("gzip detected, decompressing");
+            in = new BufferedInputStream(new GZIPInputStream(in, 1 << 20), 1 << 20);
+            in.mark(8);
+            got = in.read(mg);
+            in.reset();
+        }
+        Root.run("mkdir -p " + S + "/images");
+        Root.run("rm -f " + S + "/images/" + imgName + ".part");
+        Process p = Root.open("cat > " + S + "/images/" + imgName + ".part");
+        ExtProbe out = new ExtProbe(p.getOutputStream());
+        boolean sparse = got >= 4 && ((mg[0] & 0xff) | (mg[1] & 0xff) << 8 | (mg[2] & 0xff) << 16 | (mg[3] & 0xff) << 24) == SparseImage.MAGIC;
+        final long[] last = {0};
+        if (sparse) {
+            log("sparse image, expanding");
+            SparseImage.expand(in, out, (d, t) -> {
+                if (d - last[0] > (256L << 20)) { last[0] = d; log(String.format("  %d / %d MB", d >> 20, t >> 20)); }
+            });
+        } else {
+            byte[] buf = new byte[1 << 20];
+            long n = 0; int r;
+            while ((r = in.read(buf)) > 0) {
+                out.write(buf, 0, r);
+                n += r;
+                if (n - last[0] > (256L << 20)) { last[0] = n; log("  " + (n >> 20) + " MB"); }
+            }
+        }
+        out.close();
+        in.close();
+        p.waitFor();
+        if (!out.isExt()) {
+            Root.run("rm -f " + S + "/images/" + imgName + ".part");
+            throw new IOException("not an ext4 filesystem image. GSIs ship system.img as ext4 (or sparse ext4).");
+        }
+        Root.run("mv -f " + S + "/images/" + imgName + ".part " + S + "/images/" + imgName + ".raw; rm -rf " + S + "/apex_cache");
+        prefs.edit().putString("image", imgName).apply();
+        log("system image '" + imgName + "' saved and selected");
+    }
+
+    private void addOverlay(Uri uri, String target) throws Exception {
+        if (!target.startsWith("/")) throw new IOException("target must be an absolute path inside the guest");
+        String name = displayName(uri).replaceAll("[^A-Za-z0-9._-]", "_");
+        Root.run("mkdir -p " + S + "/overlays");
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            Root.pipeTo(in, S + "/overlays/" + name);
+        }
+        Root.run("grep -v '|" + target + "$' " + S + "/overlays.txt > " + S + "/overlays.tmp 2>/dev/null; "
+            + "echo '" + name + "|" + target + "' >> " + S + "/overlays.tmp; mv " + S + "/overlays.tmp " + S + "/overlays.txt");
+        log("overlay " + name + " -> " + target);
+    }
+
+    private void doDeleteUserdata(String name) {
+        if (name.isEmpty()) return;
+        if (!Root.run("pidof zygote_exec").isEmpty() || !Root.run("grep -c " + S + "/data /proc/mounts").trim().equals("0")) {
+            log("the guest is running or still mounted: use RETURN TO HOST first");
+            return;
+        }
+        String f = S + "/userdata/" + name + ".img";
+        // Loop devices keep the file alive (and its space allocated) until detached.
+        Root.run("for b in /sys/block/loop*/loop/backing_file; do case \"$(cat $b 2>/dev/null)\" in *"
+            + f + "*) " + Root.BB + " losetup -d /dev/block/$(basename $(dirname $(dirname $b)));; esac; done");
+        Root.run("rm -f " + f + " " + S + "/netperm_host.bin");
+        Root.run("rm -rf " + S + "/data/* 2>/dev/null");
+        log("userdata '" + name + "' deleted");
+    }
+
+    private void doUserdata(String name) {
+        int gb = parse(sizeGb, 16);
+        String f = S + "/userdata/" + name + ".img";
+        log("creating " + gb + " GB sparse userdata '" + name + "'");
+        Root.run("mkdir -p " + S + "/userdata; rm -f " + f);
+        Root.run("dd if=/dev/zero of=" + f + " bs=1M count=0 seek=" + (gb * 1024L));
+        // -e remount-ro: Android's mke2fs.conf defaults to "errors = panic", which turns any
+        // filesystem error in this image into a kernel panic and a hard reset of the phone.
+        log(Root.run("mke2fs -t ext4 -F -e remount-ro -L gsidata " + f + " 2>&1 | tail -n 3"));
+        if (Root.run("ls " + f).isEmpty()) log("failed to create image");
+        else prefs.edit().putString("udata", name).apply();
+    }
+
+    private void writeConfig() {
+        String cfg = "SHARE_MEDIA=" + (shareMedia.isChecked() ? 1 : 0) + "\n"
+            + "SELINUX_PERMISSIVE=" + (permissive.isChecked() ? 1 : 0) + "\n"
+            + "BOOT_TIMEOUT=" + parse(timeoutSec, 300) + "\n"
+            + "OVERLAYS=" + selectedFixes() + "\n"
+            + (imagePick.get().isEmpty() ? "" : "SYSTEM_IMG=" + S + "/images/" + imagePick.get() + ".raw\n")
+            + (udPick.get().isEmpty() ? "" : "USERDATA_IMG=" + S + "/userdata/" + udPick.get() + ".img\n");
+        Root.run("printf '%s' '" + cfg + "' > " + S + "/config.env");
+    }
+
+    private void doBoot() throws Exception {
+        if (!Root.available()) { log("no root"); return; }
+        Root.installScripts(this, s -> {});
+        writeConfig();
+        log("launching; the screen will go black and the guest takes over");
+        Root.run("nohup /system/bin/sh " + S + "/gsi_switch.sh > " + S + "/switch.log 2>&1 < /dev/null &");
+        Thread.sleep(4000);
+        log(Root.run("tail -n 20 " + S + "/switch.log"));
+    }
+
+    private void doReturn() {
+        // Works from the host, or from inside the guest by entering init's mount namespace.
+        String out = Root.run("if [ -f " + S + "/gsi_return.sh ]; then /system/bin/sh " + S + "/gsi_return.sh; "
+            + "else " + Root.BB + " nsenter -t 1 -m /system/bin/sh " + S + "/gsi_return.sh; fi");
+        log(out);
+    }
+
+    /** Output filter that notices whether byte 1080..1081 is the ext2/3/4 magic 0xEF53. */
+    private static final class ExtProbe extends FilterOutputStream {
+        private long pos;
+        private int b0 = -1, b1 = -1;
+        ExtProbe(OutputStream o) { super(o); }
+        boolean isExt() { return b0 == 0x53 && b1 == 0xEF; }
+        @Override public void write(int b) throws IOException { out.write(b); track(b); }
+        @Override public void write(byte[] b, int off, int len) throws IOException {
+            out.write(b, off, len);
+            if (pos <= 1081 && pos + len > 1080) {
+                for (int i = 0; i < len; i++) {
+                    long p = pos + i;
+                    if (p == 1080) b0 = b[off + i] & 0xff;
+                    else if (p == 1081) b1 = b[off + i] & 0xff;
+                }
+            }
+            pos += len;
+        }
+        private void track(int b) { if (pos == 1080) b0 = b & 0xff; else if (pos == 1081) b1 = b & 0xff; pos++; }
+    }
+}

@@ -1,0 +1,34 @@
+# netd map name, key size, value size (from the Android 17 netd.o BTF). Used by bpf_perm_map.
+app_uid_stats_map 4 32
+blocked_ports_map 4 8
+configuration_map 4 4
+cookie_tag_map 8 8
+data_saver_enabled_map 4 1
+iface_index_name_map 4 16
+iface_stats_map 4 32
+ingress_discard_map 16 8
+l4s_accecn_enabled_map 4 1
+l4s_conn_counter 4 4
+local_net_access_map 28 1
+local_net_blocked_uid_map 4 1
+local_net_cache_generation_id_map 4 8
+local_net_note_op_cache_map 4 4
+local_net_note_op_enabled_map 4 1
+local_net_uid_host_allowlist_map 28 1
+lock_array_test_map 4 1
+lock_hash_test_map 4 1
+loopback_access_cache_map 12 8
+loopback_access_metrics_enabled_map 4 1
+loopback_checks_enabled_map 4 1
+netd_pid_map 4 4
+packet_trace_enabled_map 4 1
+permission_propagation_enabled_map 4 1
+sk_storage 4 128
+stats_map_A 16 32
+stats_map_B 16 32
+uid_counterset_map 4 1
+uid_migration_enabled_map 4 1
+uid_owner_map 4 8
+uid_permission_chunk_map 4 1024
+uid_permission_map 4 1
+loopback_access_ringbuf 0 0 ringbuf

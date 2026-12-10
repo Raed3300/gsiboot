@@ -1,0 +1,11 @@
+# Placeholder binder services (see apexfake.c). Written to /data/fake_services.txt by the fake_services fix.
+# Only AIDL-style names (<interface>/<instance>) belong here: the interface name is taken from the name.
+# A plain name (cotaservice, DefragService, ...) gets the wrong interface and kills system_server.
+vendor.oplus.hardware.engineer.IEngineer/default
+vendor.oplus.hardware.stability.oplus_project.IOplusProject/default
+vendor.oplus.hardware.cryptoeng.ICryptoeng/default
+# On the power-key path: PhoneWindowManager -> HwShutdownRecord.RemoveTmemoryFlag ->
+# PerformanceManager.getPerformanceService NPEs on every press while this name is absent
+# ("Failed to get performance hal service"), and ColorOS waits for the name before it
+# handles the key.
+vendor.oplus.hardware.performance.IPerformance/default

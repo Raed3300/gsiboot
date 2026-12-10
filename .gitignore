@@ -1,0 +1,16 @@
+/build/
+/debug.keystore
+/GsiBoot.apk
+/GsiBoot.apk.idsig
+/assets/apexfake
+/assets/apexinfo
+/assets/bpfpin
+/assets/libbinder_ndk_shim.so
+/assets/libgsiboot_compat.so
+/assets/netperm
+/assets/probe.dex
+/assets/renamesoname
+/assets/sphalprobe
+/assets/svckeep
+/assets/wdfeed
+/assets/zygote_exec
