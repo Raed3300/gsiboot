@@ -36,4 +36,6 @@ If you use GsiBoot in something you publish, credit **GsiBoot by Kotlin**, link 
 
 Discord of GsiBoot by Kotlin: https://discord.gg/aMghYBNyU4
 
+OneLineage: https://github.com/WeWaffles/OneLineage
+
 NOT MADE BY ME THIS IS A REUPLOAD TO GITHUB
