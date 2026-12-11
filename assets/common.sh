@@ -29,6 +29,13 @@ export BB RP STAGE ROOTFS DATA
 
 is_mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
 
+# fs_type_of <file> -> "ext4" or "erofs", from the superblock magic at offset 1024.
+# EROFS stores 0xE0F5E1E2 there; ext2/3/4 has its 0xEF53 magic at offset 1080.
+fs_type_of() {
+    m=$($BB dd if="$1" bs=1 skip=1024 count=4 2>/dev/null | $BB od -An -tx1 | $BB tr -d ' ')
+    case "$m" in e2e1f5e0) echo erofs ;; *) echo ext4 ;; esac
+}
+
 # Overlay library (assets/overlay_library.txt): OVERLAYS in config.env is the comma-separated
 # list of fixes the user selected in the app. ov_on <id> is true when <id> is selected.
 # OVERLAYS unset (an older config.env, or manual use) means everything is on; the app always

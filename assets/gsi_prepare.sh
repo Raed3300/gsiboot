@@ -94,8 +94,11 @@ if ! is_mounted "$ROOTFS"; then
     detach_loops_for system.raw
     detach_loops_for "$STAGE/images/"
     L=$(attach_loop "$SYSTEM_IMG") || fail "cannot attach system image"
+    # GSIs ship either ext4 or EROFS (newer images use EROFS for system).
     # Read-only, and never let an ext4 error in an image we did not build panic the kernel.
-    $BB mount -t ext4 -o ro,errors=continue "$L" "$ROOTFS" || fail "system image is not mountable ext4"
+    fst=$(fs_type_of "$SYSTEM_IMG")
+    if [ "$fst" = erofs ]; then fopt=ro; else fopt=ro,errors=continue; fi
+    $BB mount -t "$fst" -o "$fopt" "$L" "$ROOTFS" || fail "system image is not mountable $fst"
 fi
 # GSIs are either system-as-root (system/ below /) or a bare system tree.
 if [ ! -f "$ROOTFS/system/bin/sh" ]; then
@@ -704,11 +707,9 @@ for src in "$ROOTFS"/system/apex/*.capex "$ROOTFS"/system/apex/*.apex; do
     echo "/system/apex/$base" > "$STAGE/apex_map/$name"
     mkdir -p "$ROOTFS/apex/$name"
     L=$(attach_loop "$img") || { log "no loop for $name"; continue; }
-    # Newer images ship EROFS payloads (magic 0xE0F5E1E2 at offset 1024) instead of ext4.
-    fst=ext4; fopt=ro,errors=continue
-    if [ "$($BB dd if="$img" bs=1 skip=1024 count=4 2>/dev/null | $BB od -An -tx1 | $BB tr -d ' ')" = e2e1f5e0 ]; then
-        fst=erofs; fopt=ro
-    fi
+    # APEX payloads are ext4 or EROFS too.
+    fst=$(fs_type_of "$img")
+    if [ "$fst" = erofs ]; then fopt=ro; else fopt=ro,errors=continue; fi
     $BB mount -t $fst -o $fopt "$L" "$ROOTFS/apex/$name" && log "apex $name ($fst)"
 done
 # Deliberately NOT binding the host's /system/apex over the image's (it used to

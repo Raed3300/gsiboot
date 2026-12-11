@@ -1,6 +1,6 @@
 # GsiBoot
 
-GsiBoot by Kotlin runs an Android Generic System Image (GSI) as a userspace guest on a running Android host. Running it requires an ARM64 Android device with an existing root shell and a GSI you provide.
+GsiBoot by Kotlin runs an Android Generic System Image (GSI) as a userspace guest on a running Android host. Running it requires an ARM64 Android device with an existing root shell and a GSI you provide. Both ext4 and EROFS system images are supported (plain or Android sparse).
 
 ## Build on Windows
 

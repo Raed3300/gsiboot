@@ -1104,9 +1104,9 @@ public class MainActivity extends Activity {
         out.close();
         in.close();
         p.waitFor();
-        if (!out.isExt()) {
+        if (!out.isImage()) {
             Root.run("rm -f " + S + "/images/" + imgName + ".part");
-            throw new IOException("not an ext4 filesystem image. GSIs ship system.img as ext4 (or sparse ext4).");
+            throw new IOException("not an ext4 or EROFS filesystem image. GSIs ship system.img as ext4 or EROFS (possibly sparse).");
         }
         Root.run("mv -f " + S + "/images/" + imgName + ".part " + S + "/images/" + imgName + ".raw; rm -rf " + S + "/apex_cache");
         prefs.edit().putString("image", imgName).apply();
@@ -1180,24 +1180,38 @@ public class MainActivity extends Activity {
         log(out);
     }
 
-    /** Output filter that notices whether byte 1080..1081 is the ext2/3/4 magic 0xEF53. */
+    /**
+     * Output filter that notices the filesystem superblock magic: ext2/3/4 (0xEF53 at offset 1080)
+     * or EROFS (0xE0F5E1E2 at offset 1024, stored little-endian as E2 E1 F5 E0).
+     */
     private static final class ExtProbe extends FilterOutputStream {
         private long pos;
         private int b0 = -1, b1 = -1;
+        private final int[] erofs = {-1, -1, -1, -1};
         ExtProbe(OutputStream o) { super(o); }
         boolean isExt() { return b0 == 0x53 && b1 == 0xEF; }
+        boolean isErofs() {
+            return erofs[0] == 0xE2 && erofs[1] == 0xE1 && erofs[2] == 0xF5 && erofs[3] == 0xE0;
+        }
+        boolean isImage() { return isExt() || isErofs(); }
         @Override public void write(int b) throws IOException { out.write(b); track(b); }
         @Override public void write(byte[] b, int off, int len) throws IOException {
             out.write(b, off, len);
-            if (pos <= 1081 && pos + len > 1080) {
+            if (pos <= 1081 && pos + len > 1024) {
                 for (int i = 0; i < len; i++) {
                     long p = pos + i;
                     if (p == 1080) b0 = b[off + i] & 0xff;
                     else if (p == 1081) b1 = b[off + i] & 0xff;
+                    else if (p >= 1024 && p <= 1027) erofs[(int) (p - 1024)] = b[off + i] & 0xff;
                 }
             }
             pos += len;
         }
-        private void track(int b) { if (pos == 1080) b0 = b & 0xff; else if (pos == 1081) b1 = b & 0xff; pos++; }
+        private void track(int b) {
+            if (pos == 1080) b0 = b & 0xff;
+            else if (pos == 1081) b1 = b & 0xff;
+            else if (pos >= 1024 && pos <= 1027) erofs[(int) (pos - 1024)] = b & 0xff;
+            pos++;
+        }
     }
 }
