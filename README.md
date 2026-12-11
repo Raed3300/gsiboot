@@ -9,11 +9,15 @@
 </p>
 
 <p align="center">
+  <a href="https://raed3300.github.io/gsiboot/"><img alt="Website" src="https://img.shields.io/badge/website-live-ef2b55.svg"></a>
   <a href="https://github.com/Raed3300/gsiboot/actions/workflows/build.yml"><img alt="Build" src="https://github.com/Raed3300/gsiboot/actions/workflows/build.yml/badge.svg"></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DDC84.svg">
   <img alt="ARM64" src="https://img.shields.io/badge/ABI-arm64--v8a-lightgrey.svg">
 </p>
+
+> [!WARNING]
+> **EXPERIMENTAL:** GsiBoot is enthusiast software under active development. Booting a guest GSI can fail, bootloop, hang or cause data loss depending on your device, kernel and image. Use a device you can recover, keep a backup, and read the source before running it. Nothing here is supported for daily use.
 
 GsiBoot by Kotlin boots an Android Generic System Image (GSI) as a userspace guest on a running Android host. The guest gets its own system tree, data partition, APEX modules and runtime — while your real Android installation, data and partitions stay untouched.
 

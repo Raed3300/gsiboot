@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GsiBoot — Run an Android GSI without flashing</title>
+  <meta name="description" content="GsiBoot by Kotlin runs an Android Generic System Image as a guest beside your stock Android. Experimental software for ARM64 devices with root.">
+  <meta name="theme-color" content="#0d0b12">
+  <link rel="icon" href="icon.png">
+  <link rel="stylesheet" href="style.css">
+  <meta property="og:title" content="GsiBoot — Run an Android GSI without flashing">
+  <meta property="og:description" content="Boot a full Android GSI as a userspace guest while your real Android stays untouched. Experimental.">
+  <meta property="og:type" content="website">
+  <meta property="og:image" content="icon.png">
+  <meta name="twitter:card" content="summary_large_image">
+</head>
+<body>
+
+<div class="banner"><strong>EXPERIMENTAL</strong> &nbsp;·&nbsp; Early software that boots another Android on your phone. Back up your data and expect things to break.</div>
+
+<header class="site">
+  <div class="wrap nav">
+    <a class="brand" href="#top"><img src="icon.png" alt=""> GsiBoot</a>
+    <nav class="nav-links">
+      <a href="#features">Features</a>
+      <a href="#demo">Demo</a>
+      <a href="#build">Build</a>
+      <a href="https://github.com/Raed3300/gsiboot">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="top">
+  <div class="wrap">
+    <section class="hero" style="border-top: 0;">
+      <div>
+        <span class="eyebrow">GSI guest for rooted ARM64</span>
+        <h1>Another Android.<br><span class="g">Zero flashing.</span></h1>
+        <p class="tagline">GsiBoot by Kotlin boots a Generic System Image as a userspace guest — its own system, data and APEX — while your real Android and partitions stay untouched.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/Raed3300/gsiboot/releases">Download a build</a>
+          <a class="btn ghost" href="https://github.com/Raed3300/gsiboot">View source</a>
+        </div>
+      </div>
+      <div class="hero-art">
+        <img src="icon.png" alt="GsiBoot app icon">
+      </div>
+    </section>
+
+    <div class="warn" role="alert">
+      <div class="sign">⚠️</div>
+      <div>
+        <h2>Experimental warning</h2>
+        <p>GsiBoot is experimental enthusiast software. Booting a guest GSI can fail, bootloop, hang, or cause data loss depending on your device, kernel and image. Use a device you can recover, keep a backup, and read the source before you run it. Nothing is official or supported for daily use.</p>
+      </div>
+    </div>
+
+    <section id="features">
+      <div class="section-head">
+        <span class="kicker">Highlights</span>
+        <h2>Your Android stays yours</h2>
+        <p class="lead">The guest is assembled from loop devices and temporary mounts. A reboot always brings you back to the host.</p>
+      </div>
+      <div class="grid">
+        <div class="card">
+          <div class="ico">🛡️</div>
+          <h3>Nothing is flashed</h3>
+          <p>No partition is written. A single reboot restores the host Android.</p>
+        </div>
+        <div class="card">
+          <div class="ico">💾</div>
+          <h3>Private guest data</h3>
+          <p>Apps, accounts and settings live in a separate userdata image file.</p>
+        </div>
+        <div class="card">
+          <div class="ico">📦</div>
+          <h3>ext4 &amp; EROFS</h3>
+          <p>System images can be plain, gzip-compressed or Android sparse.</p>
+        </div>
+        <div class="card">
+          <div class="ico">🧩</div>
+          <h3>Custom patches</h3>
+          <p>Choose only the fixes your GSI needs, save profiles and share them as a file.</p>
+        </div>
+        <div class="card">
+          <div class="ico">↩️</div>
+          <h3>Automatic fallback</h3>
+          <p>If the guest does not come up in time, the host is restored automatically.</p>
+        </div>
+        <div class="card">
+          <div class="ico">🧱</div>
+          <h3>System-as-root</h3>
+          <p>Supports GSIs that ship a full system tree as well as bare system layouts.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="demo">
+      <div class="section-head">
+        <span class="kicker">Demo</span>
+        <h2>One UI 9 running as a guest</h2>
+        <p class="lead">One UI 9 (Android 17) booted through GsiBoot on a POCO X6 Pro, beside the host installation.</p>
+      </div>
+      <div class="shots">
+        <div class="shot">
+          <img src="demo-oneui-home.jpg" alt="One UI 9 home screen running via GsiBoot">
+          <span>Guest home screen</span>
+        </div>
+        <div class="shot">
+          <img src="demo-oneui9-about.jpg" alt="One UI 9 software info showing Android 17">
+          <span>One UI 9 · Android 17</span>
+        </div>
+      </div>
+    </section>
+
+    <section id="build">
+      <div class="section-head">
+        <span class="kicker">Build from source</span>
+        <h2>No Gradle required</h2>
+        <p class="lead">You need JDK 17, Android SDK Platform 34+ with Build Tools, and an Android NDK under the SDK's <code>ndk</code> directory. Set <code>ANDROID_HOME</code> if the SDK is not in the default location.</p>
+      </div>
+      <div class="build-grid">
+        <div>
+          <div class="platform">Windows</div>
+          <div class="code">powershell -File build.ps1</div>
+        </div>
+        <div>
+          <div class="platform">macOS</div>
+          <div class="code">chmod +x build.sh<br>./build.sh</div>
+        </div>
+        <div>
+          <div class="platform">Linux</div>
+          <div class="code">chmod +x build_linux.sh<br>./build_linux.sh</div>
+        </div>
+        <div>
+          <div class="platform">Output</div>
+          <div class="code">GsiBoot.apk <span class="c"># debug-signed</span></div>
+        </div>
+      </div>
+      <p class="note">The scripts compile the Java and ARM64 native helpers, package the runtime assets and create a locally signed APK. Prebuilt development APKs are published under <a href="https://github.com/Raed3300/gsiboot/releases">Releases</a>.</p>
+    </section>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <div class="footer-row">
+      <div>
+        <strong>GsiBoot by Kotlin</strong><br>
+        If you publish something using GsiBoot, credit the original project, link back, keep existing credit lines and describe your changes.
+      </div>
+      <div>
+        <a href="https://github.com/Raed3300/gsiboot">Repository</a> ·
+        <a href="https://github.com/Raed3300/gsiboot/releases">Releases</a> ·
+        <a href="https://github.com/Raed3300/gsiboot/blob/main/README.md">README</a> ·
+        <a href="https://discord.gg/aMghYBNyU4">Discord</a>
+      </div>
+    </div>
+    <div class="fine">Experimental software, provided as-is with no warranty. This is a community re-upload; not made by the original uploader of this page. Follow the licenses of GsiBoot and any GSI you use.</div>
+  </div>
+</footer>
+
+</body>
+</html>
