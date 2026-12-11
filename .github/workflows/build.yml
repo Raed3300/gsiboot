@@ -79,8 +79,9 @@ jobs:
             $(find build/classes -name '*.class')
 
           # Link resources + assets (assets now include native binaries and probe.dex)
+          "$BT/aapt2" compile --dir res -o build/res.zip
           "$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
-            -A assets -o build/base.apk
+            -R build/res.zip -A assets -o build/base.apk
 
           # Add classes.dex to the APK root
           (cd build/dex && zip -q ../base.apk classes.dex)

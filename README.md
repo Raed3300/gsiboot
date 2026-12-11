@@ -1,44 +1,63 @@
-# GsiBoot
+<p align="center">
+  <img src="docs/icon.png" alt="GsiBoot icon" width="140" height="140">
+</p>
 
-GsiBoot by Kotlin runs an Android Generic System Image (GSI) as a userspace guest on a running Android host. Running it requires an ARM64 Android device with an existing root shell and a GSI you provide. Both ext4 and EROFS system images are supported (plain or Android sparse).
+<h1 align="center">GsiBoot</h1>
 
-## Build on Windows
+<p align="center">
+  <strong>Run a full Android GSI beside your stock Android — nothing is flashed.</strong>
+</p>
 
-Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Put the JDK tools on PATH. The build looks for the SDK in `ANDROID_HOME` or `%LOCALAPPDATA%\Android\Sdk`.
+<p align="center">
+  <a href="https://github.com/Raed3300/gsiboot/actions/workflows/build.yml"><img alt="Build" src="https://github.com/Raed3300/gsiboot/actions/workflows/build.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DDC84.svg">
+  <img alt="ARM64" src="https://img.shields.io/badge/ABI-arm64--v8a-lightgrey.svg">
+</p>
 
-```powershell
-powershell -File build.ps1
-```
+GsiBoot by Kotlin boots an Android Generic System Image (GSI) as a userspace guest on a running Android host. The guest gets its own system tree, data partition, APEX modules and runtime — while your real Android installation, data and partitions stay untouched.
 
-## Build on macOS
+Running it requires an ARM64 Android device with an existing root shell and a GSI you provide.
 
-Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Make sure JDK tools are on your PATH and `ANDROID_HOME` is set (defaults to `~/Library/Android/sdk`).
+## Highlights
 
-```bash
-chmod +x build.sh
-./build.sh
-```
-
-## Build on Linux
-
-Install JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory. Make sure JDK tools are on your PATH and `ANDROID_HOME` is set (defaults to `~/Android/Sdk`).
-
-```bash
-chmod +x build_linux.sh
-./build_linux.sh
-```
-
-The scripts compile the Java and ARM64 native code, package the runtime assets, and create a locally debug-signed `GsiBoot.apk`.
+- **Nothing is flashed** — the guest is assembled from loop devices and temporary mounts, and a reboot always returns to the host.
+- **Private guest userdata** — apps, accounts and settings live in a separate image file.
+- **ext4 and EROFS** — system images are accepted plain, gzip-compressed or Android sparse.
+- **Custom patches** — enable only the fixes your GSI needs, save the selection as a profile, and export/import profiles as a file to share them.
+- **Automatic fallback** — if the guest does not come up in time, GsiBoot restores the host automatically.
 
 ## Demo
 
 One UI 9 (Android 17) running as a guest via GsiBoot on a Poco X6 Pro:
 
 <p align="center">
-  <img src="docs/demo-oneui-home.jpg" alt="One UI 9 home screen running via GsiBoot" width="45%">
+  <img src="docs/demo-oneui-home.jpg" alt="One UI 9 home screen running via GsiBoot" width="44%">
   &nbsp;
-  <img src="docs/demo-oneui9-about.jpg" alt="One UI 9 software info showing Android 17" width="45%">
+  <img src="docs/demo-oneui9-about.jpg" alt="One UI 9 software info showing Android 17" width="44%">
 </p>
+
+## Requirements
+
+- ARM64 Android device with an existing root shell (KernelSU is used by the bundled native helpers).
+- JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory.
+- A GSI system image you are allowed to use.
+
+## Build
+
+The build looks for the SDK in `ANDROID_HOME`, falling back to the platform default.
+
+| Platform | Command | Default SDK path |
+| --- | --- | --- |
+| Windows | `powershell -File build.ps1` | `%LOCALAPPDATA%\Android\Sdk` |
+| macOS | `chmod +x build.sh && ./build.sh` | `~/Library/Android/sdk` |
+| Linux | `chmod +x build_linux.sh && ./build_linux.sh` | `~/Android/Sdk` |
+
+The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create a locally debug-signed `GsiBoot.apk`.
+
+## Custom patches
+
+The **Fixes** page lists the available patches. Select what your GSI needs, then use **Save current…** to keep it as a named profile. **Export to file…** writes all profiles to `gsiboot-patches.txt`; **Import from file…** adds the profiles from such a file, so a patch set can be moved between devices or shared.
 
 ## Credit
 

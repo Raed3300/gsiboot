@@ -22,6 +22,8 @@ OUT="$ROOT/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
 
+"$BT/aapt2" compile --dir "$ROOT/res" -o "$OUT/res.zip"
+
 NDK="$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 2>/dev/null | sort -V | tail -n 1)"
 if [ -n "$NDK" ]; then
     CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
@@ -57,7 +59,7 @@ D8="$BT/d8"
 ZIPALIGN="$BT/zipalign"
 APKSIGNER="$BT/apksigner"
 
-"$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -A "$ROOT/assets" -o "$OUT/base.apk"
+"$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -R "$OUT/res.zip" -A "$ROOT/assets" -o "$OUT/base.apk"
 
 SRCS=$(find "$ROOT/src" -name "*.java")
 javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/classes" $SRCS
@@ -76,7 +78,7 @@ PROBE_CLASS=$(find "$OUT/probe" -name "ProbeMain.class")
 cp "$OUT/probedex/classes.dex" "$ROOT/assets/probe.dex"
 
 cd "$ROOT"
-"$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -A "$ROOT/assets" -o "$OUT/base2.apk"
+"$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -R "$OUT/res.zip" -A "$ROOT/assets" -o "$OUT/base2.apk"
 cd "$OUT/dex"
 jar uf "$OUT/base2.apk" classes.dex
 mv "$OUT/base2.apk" "$OUT/base.apk"

@@ -47,7 +47,7 @@ import com.gsiboot.Widgets.M3Switch;
 import com.gsiboot.Widgets.MorphButton;
 
 public class MainActivity extends Activity {
-    private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2;
+    private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2, PICK_EXPORT = 3, PICK_IMPORT = 4;
     private static final String S = Root.STAGE;
 
     private M3 m;
@@ -637,6 +637,11 @@ public class MainActivity extends Activity {
             if (mp.remove(profilePick.get()) != null) { storeProfiles(mp); reloadProfiles(); }
         }), new ViewGroupLP(m.dp(46)));
         pc.addView(pr, lp(-1, -2, 14));
+        pc.addView(m.body("Save your custom patch sets to a file, or import patch sets made on another device."), lp(-1, -2, 10));
+        Widgets.Flow pf = new Widgets.Flow(this, m.dp(8));
+        pf.addView(btn("Export to file…", Widgets.TEXT, null, v -> exportProfiles()), new ViewGroupLP(m.dp(46)));
+        pf.addView(btn("Import from file…", Widgets.TEXT, null, v -> pick(PICK_IMPORT)), new ViewGroupLP(m.dp(46)));
+        pc.addView(pf, lp(-1, -2, 10));
         c.addView(pc, lp(-1, -2, 10));
 
         // Search
@@ -804,6 +809,70 @@ public class MainActivity extends Activity {
 
     private void reloadProfiles() {
         profilePick.set(new ArrayList<>(profiles().keySet()), null);
+    }
+
+    /** Shares the saved custom patch sets as a plain-text file (one "name=fix1,fix2" per line). */
+    private void exportProfiles() {
+        if (profiles().isEmpty() && selectedFixes().isEmpty()) {
+            toast("Select some patches first");
+            return;
+        }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("text/plain");
+        i.putExtra(Intent.EXTRA_TITLE, "gsiboot-patches.txt");
+        startActivityForResult(i, PICK_EXPORT);
+    }
+
+    private void exportProfiles(Uri uri) throws IOException {
+        Map<String, String> mp = profiles();
+        // With nothing saved yet, export the current selection so it can be shared directly.
+        if (mp.isEmpty()) mp.put("custom", selectedFixes());
+        StringBuilder sb = new StringBuilder();
+        sb.append("# GsiBoot patch profiles\n");
+        sb.append("# name=fix1,fix2,...\n");
+        for (Map.Entry<String, String> e : mp.entrySet()) {
+            sb.append(e.getKey()).append('=').append(e.getValue()).append('\n');
+        }
+        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+            if (out == null) throw new IOException("cannot open file");
+            out.write(sb.toString().getBytes("UTF-8"));
+        }
+    }
+
+    private void importProfiles(Uri uri) throws IOException {
+        Map<String, String> mp = profiles();
+        int n = 0;
+        try (InputStream raw = getContentResolver().openInputStream(uri)) {
+            if (raw == null) throw new IOException("cannot read file");
+            BufferedReader r = new BufferedReader(new InputStreamReader(raw, "UTF-8"));
+            String line;
+            while ((line = r.readLine()) != null) {
+                line = line.trim();
+                if (line.isEmpty() || line.startsWith("#")) continue;
+                int eq = line.indexOf('=');
+                if (eq <= 0) continue;
+                String name = clean(line.substring(0, eq));
+                String csv = fixIds(line.substring(eq + 1));
+                if (!name.isEmpty()) { mp.put(name, csv); n++; }
+            }
+        }
+        if (n == 0) throw new IOException("no patch profiles found");
+        storeProfiles(mp);
+        reloadProfiles();
+        toast(n + (n == 1 ? " patch profile" : " patch profiles") + " imported");
+    }
+
+    /** Drops anything that is not a fix id from an imported selection. */
+    private static String fixIds(String csv) {
+        StringBuilder sb = new StringBuilder();
+        for (String s : csv.split(",")) {
+            s = s.trim().replaceAll("[^A-Za-z0-9._-]", "");
+            if (s.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(s);
+        }
+        return sb.toString();
     }
 
     private void refreshGroupHeaders() {
@@ -1014,6 +1083,19 @@ public class MainActivity extends Activity {
                 String t = target.getText().toString().trim();
                 task("overlay", () -> addOverlay(uri, t));
             }, "Cancel");
+        } else if (req == PICK_EXPORT) {
+            try {
+                exportProfiles(uri);
+                toast("Patch profiles exported");
+            } catch (Exception e) {
+                toast("Export failed: " + e.getMessage());
+            }
+        } else if (req == PICK_IMPORT) {
+            try {
+                importProfiles(uri);
+            } catch (Exception e) {
+                toast("Import failed: " + e.getMessage());
+            }
         }
     }
 

@@ -9,6 +9,9 @@ $out  = "$root\build"
 Remove-Item $out -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory "$out\classes", "$out\dex" | Out-Null
 
+& "$($bt.FullName)\aapt2.exe" compile --dir "$root\res" -o "$out\res.zip"
+if ($LASTEXITCODE) { throw "aapt2 compile failed" }
+
 # Native helpers (rebuilt when the NDK is present).
 $ndk = Get-ChildItem "$sdk\ndk" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
 if ($ndk) {
@@ -58,7 +61,7 @@ if ($ndk) {
     if ($LASTEXITCODE) { throw "bpfpin build failed" }
 }
 
-& "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -A "$root\assets" -o "$out\base.apk"
+& "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -R "$out\res.zip" -A "$root\assets" -o "$out\base.apk"
 if ($LASTEXITCODE) { throw "aapt2 failed" }
 
 $srcs = Get-ChildItem "$root\src" -Recurse -Filter *.java | ForEach-Object FullName
@@ -79,7 +82,7 @@ $probeClasses = @(Get-ChildItem "$out\probe" -Recurse -Filter *.class | ForEach-
 & "$($bt.FullName)\d8.bat" --lib $android --min-api 29 --output "$out\probedex" $probeClasses[0]
 if ($LASTEXITCODE) { throw "probe d8 failed" }
 Copy-Item "$out\probedex\classes.dex" "$root\assets\probe.dex" -Force
-Push-Location $root; & "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -A "$root\assets" -o "$out\base2.apk"; Pop-Location
+Push-Location $root; & "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -R "$out\res.zip" -A "$root\assets" -o "$out\base2.apk"; Pop-Location
 if ($LASTEXITCODE) { throw "aapt2 relink failed" }
 Push-Location "$out\dex"; & jar uf "$out\base2.apk" classes.dex; Pop-Location
 Move-Item "$out\base2.apk" "$out\base.apk" -Force
