@@ -30,6 +30,16 @@ chmod +x build_linux.sh
 
 The scripts compile the Java and ARM64 native code, package the runtime assets, and create a locally debug-signed `GsiBoot.apk`.
 
+## Demo
+
+One UI 9 (Android 17) running as a guest via GsiBoot on a Poco X6 Pro:
+
+<p align="center">
+  <img src="docs/demo-oneui-home.jpg" alt="One UI 9 home screen running via GsiBoot" width="45%">
+  &nbsp;
+  <img src="docs/demo-oneui9-about.jpg" alt="One UI 9 software info showing Android 17" width="45%">
+</p>
+
 ## Credit
 
 If you use GsiBoot in something you publish, credit **GsiBoot by Kotlin**, link back to the original project, keep existing credit lines, and describe your changes when sharing a modified version.
