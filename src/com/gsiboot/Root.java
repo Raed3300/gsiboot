@@ -1,16 +1,30 @@
 package com.gsiboot;
 
 import android.content.Context;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
+
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 
-/** Thin wrapper around a root shell (KernelSU's su). */
+/**
+ * Thin wrapper around a root shell. Prefers the temporary root daemon started
+ * by the LSPrivilege handoff and falls back to a KernelSU/APatch-style {@code su}.
+ */
 final class Root {
     static final String STAGE = "/data/local/tmp/gsiboot";
     static final String BB = "/data/adb/ksu/bin/busybox";
+    static final String TEMP_ROOT_DIR = "temp_root";
     static final String[] SCRIPTS = {
         "common.sh", "gsi_prepare.sh", "gsi_inner.sh", "gsi_switch.sh", "gsi_return.sh", "gsi_guard.sh", "art_tune.sh",
         "guest_helpers.sh", "guest_magisk.sh", "zygote_exec", "apexinfo", "sphalprobe", "apexfake", "svckeep", "netperm", "bpfpin", "bpf_maps.txt", "fake_services.txt", "renamesoname", "wdfeed", "libbinder_ndk_shim.so", "libgsiboot_compat.so", "probe.dex"
@@ -18,10 +32,36 @@ final class Root {
 
     interface Log { void line(String s); }
 
+    private static String socketPath;
+
     private Root() {}
+
+    /** Must run before any root command so the temp-root socket is known. */
+    static void init(Context c) {
+        socketPath = new File(tempDir(c), "rootd.sock").getAbsolutePath();
+    }
+
+    static File tempDir(Context c) {
+        return new File(c.getFilesDir(), TEMP_ROOT_DIR);
+    }
+
+    static String socketPath() {
+        return socketPath;
+    }
+
+    private static boolean socketPresent() {
+        return socketPath != null && new File(socketPath).exists();
+    }
 
     /** Runs one command as root and returns combined output. */
     static String run(String cmd) {
+        if (socketPresent()) {
+            try {
+                return socketExec(cmd);
+            } catch (IOException ignored) {
+                // Stale socket or daemon shutting down: fall through to su.
+            }
+        }
         try {
             Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
             StringBuilder sb = new StringBuilder();
@@ -40,8 +80,25 @@ final class Root {
         return run("id").contains("uid=0");
     }
 
+    /** True when the temporary-root daemon itself answers (never falls back to su). */
+    static boolean tempRootAlive() {
+        if (!socketPresent()) return false;
+        try {
+            return socketExec("id").contains("uid=0");
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
     /** Starts a root process whose stdin we feed (used to stream big files into /data). */
     static Process open(String cmd) throws IOException {
+        if (socketPresent()) {
+            try {
+                return new SocketProcess(cmd);
+            } catch (IOException ignored) {
+                // Stale socket: fall back to su below.
+            }
+        }
         return new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
     }
 
@@ -74,5 +131,114 @@ final class Root {
         }
         // So the guest can offer a "return to host" button once it is up.
         run("cp -f '" + c.getApplicationInfo().sourceDir + "' " + STAGE + "/gsiboot.apk; chmod 644 " + STAGE + "/gsiboot.apk");
+    }
+
+    // ------------------------------------------------------------ temp-root IPC
+
+    private static String socketExec(String cmd) throws IOException {
+        LocalSocket socket = new LocalSocket();
+        try {
+            socket.connect(new LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM));
+            OutputStream out = socket.getOutputStream();
+            byte[] command = cmd.getBytes(StandardCharsets.UTF_8);
+            writeHeader(out, command.length, 0L);
+            out.write(command);
+            out.flush();
+            socket.shutdownOutput();
+            return readAll(socket.getInputStream());
+        } finally {
+            try { socket.close(); } catch (IOException ignored) {}
+        }
+    }
+
+    private static void writeHeader(OutputStream out, int commandLength, long inputLength) throws IOException {
+        ByteBuffer header = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+        header.putInt(commandLength);
+        header.putInt(0);
+        header.putLong(inputLength);
+        out.write(header.array());
+    }
+
+    private static String readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        byte[] chunk = new byte[1 << 16];
+        int n;
+        while ((n = in.read(chunk)) > 0) buffer.write(chunk, 0, n);
+        return buffer.toString("UTF-8").trim();
+    }
+
+    /**
+     * A {@link Process} backed by the temp-root socket. The input length is not
+     * known up front, so the daemon reads until {@link #shutdownOutput()} closes
+     * the client's write side.
+     */
+    private static final class SocketProcess extends Process {
+        private final LocalSocket socket;
+        private final OutputStream rawOutput;
+        private boolean finished;
+
+        SocketProcess(String cmd) throws IOException {
+            socket = new LocalSocket();
+            try {
+                socket.connect(new LocalSocketAddress(socketPath, LocalSocketAddress.Namespace.FILESYSTEM));
+                rawOutput = socket.getOutputStream();
+                byte[] command = cmd.getBytes(StandardCharsets.UTF_8);
+                writeHeader(rawOutput, command.length, -1L);
+                rawOutput.write(command);
+                rawOutput.flush();
+            } catch (IOException e) {
+                try { socket.close(); } catch (IOException ignored) {}
+                throw e;
+            }
+        }
+
+        @Override public OutputStream getOutputStream() {
+            return new FilterOutputStream(rawOutput) {
+                @Override public void close() throws IOException {
+                    // Closing a LocalSocket stream would close the whole socket,
+                    // so only half-close the write side and keep reading output.
+                    flush();
+                    try { socket.shutdownOutput(); } catch (IOException ignored) {}
+                }
+            };
+        }
+
+        @Override public InputStream getInputStream() {
+            try {
+                return socket.getInputStream();
+            } catch (IOException e) {
+                return new ByteArrayInputStream(new byte[0]);
+            }
+        }
+
+        @Override public InputStream getErrorStream() {
+            return new ByteArrayInputStream(new byte[0]);
+        }
+
+        @Override public int waitFor() {
+            try {
+                byte[] chunk = new byte[1 << 16];
+                InputStream in = socket.getInputStream();
+                while (in.read(chunk) > 0) { /* drain */ }
+            } catch (IOException ignored) {
+            } finally {
+                close();
+            }
+            return 0;
+        }
+
+        @Override public int exitValue() {
+            if (!finished) throw new IllegalThreadStateException("process is still running");
+            return 0;
+        }
+
+        @Override public void destroy() {
+            close();
+        }
+
+        private void close() {
+            finished = true;
+            try { socket.close(); } catch (IOException ignored) {}
+        }
     }
 }

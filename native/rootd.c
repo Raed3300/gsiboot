@@ -1,0 +1,316 @@
+/*
+ * gsiboot-rootd: root command daemon started by the LSPrivilege handoff.
+ *
+ * The exploit's rooted child execs this program with the app's private socket
+ * path, the UID that launched the exploit, and a log path. Each connection is
+ * authenticated with SO_PEERCRED and then served by /system/bin/sh with uid 0.
+ *
+ * Wire format (little-endian):
+ *   uint32 cmd_len; uint32 reserved; uint64 in_len; char cmd[cmd_len]; input
+ * in_len == UINT64_MAX means "read input until the client half-closes".
+ * The child's stdout+stderr are streamed back verbatim; EOF marks completion.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
+#include <sys/types.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define MAX_CMD (1024u * 1024u)
+#define COPY_BUF (64u * 1024u)
+#define SOCK_SND_TIMEOUT_SEC 60
+
+struct request_header {
+    uint32_t cmd_len;
+    uint32_t reserved;
+    uint64_t in_len;
+} __attribute__((packed));
+
+struct input_job {
+    int sock;
+    int pipe_fd;
+    uint64_t length;
+};
+
+struct output_job {
+    int sock;
+    int pipe_fd;
+};
+
+static int log_fd = -1;
+
+static void log_line(const char *fmt, ...) {
+    if (log_fd < 0) return;
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+    (void)write(log_fd, buf, len);
+}
+
+static int read_full(int fd, void *buffer, size_t length) {
+    unsigned char *p = (unsigned char *)buffer;
+    while (length > 0) {
+        ssize_t n = read(fd, p, length);
+        if (n > 0) {
+            p += n;
+            length -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+static int write_full(int fd, const void *buffer, size_t length) {
+    const unsigned char *p = (const unsigned char *)buffer;
+    while (length > 0) {
+        ssize_t n = write(fd, p, length);
+        if (n > 0) {
+            p += n;
+            length -= (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        return -1;
+    }
+    return 0;
+}
+
+static void *pump_input(void *opaque) {
+    struct input_job *job = (struct input_job *)opaque;
+    unsigned char buffer[COPY_BUF];
+    uint64_t left = job->length;
+    while (left > 0) {
+        size_t want = sizeof(buffer);
+        if (left != UINT64_MAX && left < want) want = (size_t)left;
+        ssize_t n = read(job->sock, buffer, want);
+        if (n > 0) {
+            if (write_full(job->pipe_fd, buffer, (size_t)n) != 0) break;
+            if (left != UINT64_MAX) left -= (uint64_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    close(job->pipe_fd);
+    free(job);
+    return NULL;
+}
+
+static void *pump_output(void *opaque) {
+    struct output_job *job = (struct output_job *)opaque;
+    unsigned char buffer[COPY_BUF];
+    for (;;) {
+        ssize_t n = read(job->pipe_fd, buffer, sizeof(buffer));
+        if (n > 0) {
+            if (write_full(job->sock, buffer, (size_t)n) != 0) break;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    shutdown(job->sock, SHUT_WR);
+    close(job->pipe_fd);
+    free(job);
+    return NULL;
+}
+
+/* Runs in a forked connection handler, so a per-command fork is safe. */
+static void serve(int client, uid_t allowed_uid) {
+    struct ucred cred;
+    socklen_t cred_len = sizeof(cred);
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0) {
+        log_line("[!] peer credential read failed errno=%d\n", errno);
+        return;
+    }
+    if (cred.uid != allowed_uid) {
+        log_line("[!] rejected peer uid=%u pid=%d\n", (unsigned)cred.uid, (int)cred.pid);
+        return;
+    }
+
+    struct request_header header;
+    if (read_full(client, &header, sizeof(header)) != 0) return;
+    if (header.cmd_len == 0 || header.cmd_len > MAX_CMD) {
+        log_line("[!] rejected command length=%u\n", (unsigned)header.cmd_len);
+        return;
+    }
+    char *command = (char *)malloc((size_t)header.cmd_len + 1);
+    if (!command) return;
+    if (read_full(client, command, header.cmd_len) != 0) {
+        free(command);
+        return;
+    }
+    command[header.cmd_len] = '\0';
+
+    int input_pipe[2] = {-1, -1};
+    int output_pipe[2] = {-1, -1};
+    if (pipe(input_pipe) != 0 || pipe(output_pipe) != 0) {
+        log_line("[!] pipe failed errno=%d\n", errno);
+        free(command);
+        if (input_pipe[0] >= 0) { close(input_pipe[0]); close(input_pipe[1]); }
+        if (output_pipe[0] >= 0) { close(output_pipe[0]); close(output_pipe[1]); }
+        return;
+    }
+
+    struct timeval send_timeout = {SOCK_SND_TIMEOUT_SEC, 0};
+    setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &send_timeout, sizeof(send_timeout));
+
+    pid_t child = fork();
+    if (child == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);
+        dup2(input_pipe[0], STDIN_FILENO);
+        dup2(output_pipe[1], STDOUT_FILENO);
+        dup2(output_pipe[1], STDERR_FILENO);
+        close(input_pipe[0]);
+        close(input_pipe[1]);
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        close(client);
+        execl("/system/bin/sh", "sh", "-c", command, (char *)NULL);
+        _exit(127);
+    }
+    if (child < 0) {
+        log_line("[!] shell fork failed errno=%d\n", errno);
+        close(input_pipe[0]);
+        close(input_pipe[1]);
+        close(output_pipe[0]);
+        close(output_pipe[1]);
+        free(command);
+        return;
+    }
+
+    free(command);
+    close(input_pipe[0]);
+    close(output_pipe[1]);
+
+    pthread_t input_thread;
+    pthread_t output_thread;
+    struct input_job *ij = (struct input_job *)malloc(sizeof(*ij));
+    struct output_job *oj = (struct output_job *)malloc(sizeof(*oj));
+    int input_started = 0;
+    int output_started = 0;
+    if (ij) {
+        ij->sock = client;
+        ij->pipe_fd = input_pipe[1];
+        ij->length = header.in_len;
+        input_started = pthread_create(&input_thread, NULL, pump_input, ij) == 0;
+        if (!input_started) free(ij);
+    }
+    if (!input_started) close(input_pipe[1]);
+    if (oj) {
+        oj->sock = client;
+        oj->pipe_fd = output_pipe[0];
+        output_started = pthread_create(&output_thread, NULL, pump_output, oj) == 0;
+        if (!output_started) free(oj);
+    }
+    if (!output_started) close(output_pipe[0]);
+
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    log_line("[*] command done uid=%u status=%d\n", (unsigned)cred.uid, status);
+
+    if (output_started) pthread_join(output_thread, NULL);
+    shutdown(client, SHUT_RDWR);
+    if (input_started) pthread_join(input_thread, NULL);
+    log_line("[*] connection closed uid=%u\n", (unsigned)cred.uid);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s <socket> <allowed-uid> <log>\n", argv[0]);
+        return 2;
+    }
+    const char *socket_path = argv[1];
+    const char *log_path = argv[3];
+    char *end = NULL;
+    unsigned long parsed_uid = strtoul(argv[2], &end, 10);
+    if (!end || *end || end == argv[2]) {
+        fprintf(stderr, "invalid uid: %s\n", argv[2]);
+        return 2;
+    }
+    uid_t allowed_uid = (uid_t)parsed_uid;
+
+    if (strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+        fprintf(stderr, "socket path too long\n");
+        return 2;
+    }
+
+    prctl(PR_SET_NAME, "gsiboot-rootd");
+    umask(0);
+    signal(SIGPIPE, SIG_IGN);
+    signal(SIGCHLD, SIG_IGN);
+    setenv("PATH", "/system/bin:/system/xbin:/sbin", 1);
+
+    log_fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (log_fd >= 0) fchmod(log_fd, 0644);
+    log_line("[*] rootd start pid=%d uid=%u socket=%s\n", (int)getpid(), (unsigned)allowed_uid, socket_path);
+
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listener < 0) {
+        log_line("[!] socket failed errno=%d\n", errno);
+        return 1;
+    }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    memcpy(addr.sun_path, socket_path, strlen(socket_path) + 1);
+    unlink(socket_path);
+    if (bind(listener, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        log_line("[!] bind failed errno=%d path=%s\n", errno, socket_path);
+        close(listener);
+        return 1;
+    }
+    chmod(socket_path, 0600);
+    if (chown(socket_path, allowed_uid, (gid_t)-1) != 0) {
+        log_line("[!] chown socket failed errno=%d\n", errno);
+    }
+    if (listen(listener, 8) != 0) {
+        log_line("[!] listen failed errno=%d\n", errno);
+        close(listener);
+        return 1;
+    }
+    log_line("[*] listening socket=%s uid=%u\n", socket_path, (unsigned)allowed_uid);
+
+    for (;;) {
+        int client = accept(listener, NULL, NULL);
+        if (client < 0) {
+            if (errno == EINTR) continue;
+            log_line("[!] accept failed errno=%d\n", errno);
+            sleep(1);
+            continue;
+        }
+        pid_t handler = fork();
+        if (handler == 0) {
+            close(listener);
+            signal(SIGCHLD, SIG_DFL);
+            serve(client, allowed_uid);
+            close(client);
+            _exit(0);
+        }
+        if (handler < 0) {
+            log_line("[!] handler fork failed errno=%d\n", errno);
+            close(client);
+        } else {
+            close(client);
+        }
+    }
+}

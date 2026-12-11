@@ -59,6 +59,26 @@ if ($ndk) {
     # Pins a stand-in BPF map the guest's connectivity module expects but the host lacks.
     & $cc -O2 -o "$root\assets\bpfpin" "$root\native\bpfpin.c"
     if ($LASTEXITCODE) { throw "bpfpin build failed" }
+
+    # LSPrivilege temp-root backend (vendored, Apache-2.0) plus the app-only root daemon.
+    $cxx = "$($ndk.FullName)\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android29-clang++.cmd"
+    if ((Test-Path $cxx) -and (Test-Path "$root\third_party\lsprivilege\src\SOURCES")) {
+        Write-Host "Building LSPrivilege temp-root backend..."
+        New-Item -ItemType Directory "$out\lib\arm64-v8a" -Force | Out-Null
+        $lsp = "$root\third_party\lsprivilege\src"
+        $lspSrcs = @(Get-Content "$lsp\SOURCES" | Where-Object { $_.Trim() -ne '' })
+        $lspArgs = @('-O2', '-std=c++23', '-fno-rtti', '-Icore', '-DTARGET_CONFIG_H=<kernel/target.h>',
+            '-fPIE', '-pie', '-pthread', '-static-libstdc++') + $lspSrcs + @('-o', "$out\lib\arm64-v8a\liblsprivilege.so")
+        Push-Location $lsp
+        & $cxx @lspArgs
+        $lspCode = $LASTEXITCODE
+        Pop-Location
+        if ($lspCode) { throw "LSPrivilege build failed" }
+        & $cc -O2 -pthread -o "$out\lib\arm64-v8a\librootd.so" "$root\native\rootd.c"
+        if ($LASTEXITCODE) { throw "rootd build failed" }
+    } else {
+        Write-Warning "LSPrivilege compiler not found; the temp-root backend will be missing."
+    }
 }
 
 & "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -R "$out\res.zip" -A "$root\assets" -o "$out\base.apk"
@@ -86,6 +106,17 @@ Push-Location $root; & "$($bt.FullName)\aapt2.exe" link -I $android --manifest "
 if ($LASTEXITCODE) { throw "aapt2 relink failed" }
 Push-Location "$out\dex"; & jar uf "$out\base2.apk" classes.dex; Pop-Location
 Move-Item "$out\base2.apk" "$out\base.apk" -Force
+
+if (Test-Path "$out\lib\arm64-v8a\liblsprivilege.so") {
+    Push-Location $out
+    & jar uf "$out\base.apk" "lib\arm64-v8a\liblsprivilege.so" "lib\arm64-v8a\librootd.so"
+    $jarCode = $LASTEXITCODE
+    Pop-Location
+    if ($jarCode) { throw "adding native libraries failed" }
+} else {
+    Write-Warning "Temp-root native libraries are missing from this APK."
+}
+
 & "$($bt.FullName)\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
 if ($LASTEXITCODE) { throw "zipalign failed" }
 

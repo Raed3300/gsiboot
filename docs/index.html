@@ -24,6 +24,7 @@
     <nav class="nav-links">
       <a href="#features">Features</a>
       <a href="#demo">Demo</a>
+      <a href="#temproot">Temp root</a>
       <a href="#build">Build</a>
       <a href="https://github.com/Raed3300/gsiboot">GitHub</a>
     </nav>
@@ -37,6 +38,7 @@
         <span class="eyebrow">GSI guest for rooted ARM64</span>
         <h1>Another Android.<br><span class="g">Zero flashing.</span></h1>
         <p class="tagline">GsiBoot by Kotlin boots a Generic System Image as a userspace guest — its own system, data and APEX — while your real Android and partitions stay untouched.</p>
+        <p class="tagline">This site is a community continuation of <strong>GsiBoot by Kotlin</strong>. The original project, name and credits remain with its author.</p>
         <div class="actions">
           <a class="btn primary" href="https://github.com/Raed3300/gsiboot/releases">Download a build</a>
           <a class="btn ghost" href="https://github.com/Raed3300/gsiboot">View source</a>
@@ -113,6 +115,22 @@
       </div>
     </section>
 
+    <section id="temproot">
+      <div class="section-head">
+        <span class="kicker">Temporary root</span>
+        <h2>Root without a manager</h2>
+        <p class="lead">On supported kernels, the app can run the bundled LSPrivilege exploit and start a root daemon that only GsiBoot can use. No KernelSU or APatch manager is installed, and the root is gone after a reboot.</p>
+      </div>
+      <div class="warn" role="alert">
+        <div class="sign">⚠️</div>
+        <div>
+          <h2>SELinux stays permissive until a full reboot</h2>
+          <p>Temporary root switches SELinux to permissive mode and does not restore enforcing mode. Reboot the device completely when you are done — that reboot also removes the temporary root. Do not rely on temporary root for daily use.</p>
+        </div>
+      </div>
+      <p class="note">Requires an exact match for <code>uname -r</code> in the bundled kernel profiles. On unsupported kernels, use KernelSU/APatch or import a matching profile.</p>
+    </section>
+
     <section id="build">
       <div class="section-head">
         <span class="kicker">Build from source</span>
@@ -156,7 +174,7 @@
         <a href="https://discord.gg/aMghYBNyU4">Discord</a>
       </div>
     </div>
-    <div class="fine">Experimental software, provided as-is with no warranty. This is a community re-upload; not made by the original uploader of this page. Follow the licenses of GsiBoot and any GSI you use.</div>
+    <div class="fine">Experimental software, provided as-is with no warranty. This site is a community continuation of <strong>GsiBoot by Kotlin</strong>; the original project, name and credits remain with its author. Follow the licenses of GsiBoot and any GSI you use.</div>
   </div>
 </footer>
 

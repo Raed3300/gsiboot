@@ -47,6 +47,18 @@ if [ -n "$NDK" ]; then
 
         "$CC" -O2 -o "$ROOT/assets/netperm" "$ROOT/native/netperm.c"
         "$CC" -O2 -o "$ROOT/assets/bpfpin" "$ROOT/native/bpfpin.c"
+
+        CXX="${CC%clang}clang++"
+        if [ -x "$CXX" ] && [ -f "$ROOT/third_party/lsprivilege/src/SOURCES" ]; then
+            echo "Building LSPrivilege temp-root backend..."
+            mkdir -p "$OUT/lib/arm64-v8a"
+            ( cd "$ROOT/third_party/lsprivilege/src" && "$CXX" -O2 -std=c++23 -fno-rtti -Icore \
+                -DTARGET_CONFIG_H='<kernel/target.h>' -fPIE -pie -pthread -static-libstdc++ \
+                $(cat SOURCES) -o "$OUT/lib/arm64-v8a/liblsprivilege.so" )
+            "$CC" -O2 -pthread -o "$OUT/lib/arm64-v8a/librootd.so" "$ROOT/native/rootd.c"
+        else
+            echo "Warning: LSPrivilege compiler not found, skipping temp-root backend."
+        fi
     else
         echo "Warning: NDK clang compiler not found for Linux host, skipping native compilation."
     fi
@@ -82,6 +94,12 @@ cd "$ROOT"
 cd "$OUT/dex"
 jar uf "$OUT/base2.apk" classes.dex
 mv "$OUT/base2.apk" "$OUT/base.apk"
+
+if [ -f "$OUT/lib/arm64-v8a/liblsprivilege.so" ]; then
+    ( cd "$OUT" && jar uf "$OUT/base.apk" lib/arm64-v8a/liblsprivilege.so lib/arm64-v8a/librootd.so )
+else
+    echo "Warning: temp-root native libraries are missing from this APK."
+fi
 
 "$ZIPALIGN" -f -p 4 "$OUT/base.apk" "$OUT/aligned.apk"
 

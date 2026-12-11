@@ -63,7 +63,7 @@ public class MainActivity extends Activity {
     private final List<TextView> heroLabels = new ArrayList<>();
     private final Map<String, TextView> stats = new LinkedHashMap<>();
     private Widgets.Wavy wavy;
-    private MorphButton bootBtn, returnBtn, setupBtn;
+    private MorphButton bootBtn, returnBtn, setupBtn, tempBtn;
     private M3Switch shareMedia, permissive;
     private EditText timeoutSec, sizeGb;
     private TextView logView;
@@ -93,6 +93,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         prefs = getSharedPreferences("gsiboot", MODE_PRIVATE);
+        Root.init(this);
         m = new M3(this);
         buildUi();
         refresh();
@@ -441,6 +442,17 @@ public class MainActivity extends Activity {
             () -> task("boot", this::doBoot)));
         bootBtn.setTextSize(18);
         c.addView(bootBtn, lp(-1, m.dp(72), 14));
+
+        tempBtn = btn("Get temporary root", Widgets.TONAL, null, v -> confirm(
+            "Runs the bundled LSPrivilege exploit (CVE-2026-43499) to give GsiBoot temporary root. "
+                + "It only works on kernels with a bundled profile, lasts until reboot, and leaves SELinux "
+                + "permissive. No other app gets root and no KernelSU/APatch manager is installed.",
+            () -> task("temp root", () -> {
+                if (!TempRoot.grant(this, this::log)) log("temporary root was not obtained");
+            })));
+        c.addView(tempBtn, lp(-1, m.dp(56), 12));
+        c.addView(m.body("Temporary root uses the LSPrivilege kernel exploit; it only fits supported kernels "
+            + "and is cleared by a reboot."), lp(-1, -2, 8));
 
         LinearLayout two = new LinearLayout(this);
         returnBtn = btn("Return to host", Widgets.TONAL, new Icon(Icon.HOME, 0), v -> task("return", this::doReturn));
@@ -957,6 +969,7 @@ public class MainActivity extends Activity {
             bootBtn.setAlpha(a);
             returnBtn.setAlpha(a);
             setupBtn.setAlpha(a);
+            if (tempBtn != null) tempBtn.setAlpha(a);
         });
     }
 
@@ -994,6 +1007,8 @@ public class MainActivity extends Activity {
         final String fixSel = selectedFixes();
         new Thread(() -> {
             boolean root = Root.available();
+            final boolean tempRoot = root && Root.tempRootAlive();
+            final boolean tempSupported = TempRoot.hasProfile(this);
             migrateLegacy();
             final List<String> imgs = listNames("images", ".raw"), uds = listNames("userdata", ".img");
             String si = prefs.getString("image", ""), su = prefs.getString("udata", "");
@@ -1012,19 +1027,22 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 imagePick.set(imgs, prefs.getString("image", ""));
                 udPick.set(uds, prefs.getString("udata", ""));
-                showStatus(froot, running, fse, fsi, fsys, fsu, fud, nOn, fov);
+                showStatus(froot, tempRoot, tempSupported, running, fse, fsi, fsys, fsu, fud, nOn, fov);
             });
         }).start();
     }
 
-    private void showStatus(boolean root, boolean running, String se, String img, String imgSize,
+    private void showStatus(boolean root, boolean tempRoot, boolean tempSupported, boolean running,
+                            String se, String img, String imgSize,
                             String ud, String udSize, int fixOn, String overlays) {
         int bg, fg, dummy;
         String title, sub, chipT;
         if (!root) {
             bg = m.errorContainer; fg = m.onErrorContainer;
             chipT = "NO ROOT"; title = "Root needed";
-            sub = "Open KernelSU, grant superuser to GsiBoot, then tap Check root.";
+            sub = tempSupported
+                ? "Tap Get temporary root to run the bundled LSPrivilege exploit, or grant KernelSU superuser."
+                : "No LSPrivilege profile for this kernel. Use KernelSU/APatch, or import a matching profile.";
         } else if (running) {
             bg = m.tertiaryContainer; fg = m.onTertiaryContainer;
             chipT = "RUNNING"; title = "Guest is running";
@@ -1046,7 +1064,7 @@ public class MainActivity extends Activity {
         heroChip.setText(chipT);
         heroTitle.setText(title);
         heroSub.setText(sub);
-        stats.get("root").setText(root ? "OK" : "Not available");
+        stats.get("root").setText(root ? (tempRoot ? "OK (temporary)" : "OK") : "Not available");
         stats.get("selinux").setText(se);
         stats.get("image").setText(img.isEmpty() ? "none" : img + " · " + imgSize);
         stats.get("udata").setText(ud.isEmpty() ? "none" : ud + " · " + udSize);
@@ -1134,7 +1152,7 @@ public class MainActivity extends Activity {
 
     private void doSetup() throws Exception {
         if (!Root.available()) {
-            log("No root shell. Open KernelSU, grant superuser to GsiBoot, then retry.");
+            log("No root shell. Tap Get temporary root, or grant superuser to GsiBoot in KernelSU, then retry.");
             return;
         }
         log("root OK: " + Root.run("id"));

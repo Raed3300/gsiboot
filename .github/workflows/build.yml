@@ -60,6 +60,21 @@ jobs:
           "$CC" -O2 -o assets/netperm    native/netperm.c
           "$CC" -O2 -o assets/bpfpin     native/bpfpin.c
 
+      - name: Build temp-root backend
+        run: |
+          set -euo pipefail
+          CXX="${CC%clang}clang++"
+          mkdir -p build/lib/arm64-v8a
+          ( cd third_party/lsprivilege/src && "$CXX" -O2 -std=c++23 -fno-rtti -Icore \
+              -DTARGET_CONFIG_H='<kernel/target.h>' -fPIE -pie -pthread -static-libstdc++ \
+              $(cat SOURCES) -o "$GITHUB_WORKSPACE/build/lib/arm64-v8a/liblsprivilege.so" )
+          "$CC" -O2 -pthread -o build/lib/arm64-v8a/librootd.so native/rootd.c
+
+          test -s build/lib/arm64-v8a/liblsprivilege.so
+          test -s build/lib/arm64-v8a/librootd.so
+          test -n "$(find assets/profiles -name '*.bin' -print -quit)"
+          echo "temp-root backend: $(stat -c %s build/lib/arm64-v8a/liblsprivilege.so) bytes + $(stat -c %s build/lib/arm64-v8a/librootd.so) bytes, $(find assets/profiles -name '*.bin' | wc -l) kernel profiles"
+
       - name: Build probe.dex
         run: |
           set -euo pipefail
@@ -85,6 +100,12 @@ jobs:
 
           # Add classes.dex to the APK root
           (cd build/dex && zip -q ../base.apk classes.dex)
+
+          # Native executables must live under lib/<abi>/ (not assets/) so the
+          # installer extracts them somewhere targetSdk 29+ may execute.
+          test -s build/lib/arm64-v8a/liblsprivilege.so
+          test -s build/lib/arm64-v8a/librootd.so
+          (cd build && jar uf base.apk lib/arm64-v8a/liblsprivilege.so lib/arm64-v8a/librootd.so)
 
           "$BT/zipalign" -f -p 4 build/base.apk build/aligned.apk
 

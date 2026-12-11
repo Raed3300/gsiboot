@@ -21,6 +21,8 @@
 
 GsiBoot by Kotlin boots an Android Generic System Image (GSI) as a userspace guest on a running Android host. The guest gets its own system tree, data partition, APEX modules and runtime — while your real Android installation, data and partitions stay untouched.
 
+**This repository is a continuation of GsiBoot by Kotlin.** The original project, name and credits remain with its author.
+
 Running it requires an ARM64 Android device with an existing root shell and a GSI you provide.
 
 ## Highlights
@@ -43,9 +45,33 @@ One UI 9 (Android 17) running as a guest via GsiBoot on a Poco X6 Pro:
 
 ## Requirements
 
-- ARM64 Android device with an existing root shell (KernelSU is used by the bundled native helpers).
+- ARM64 Android device. Boot with a KernelSU/APatch root shell, or use the built-in temporary root on supported kernels (see below).
 - JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory.
 - A GSI system image you are allowed to use.
+
+## Temporary root (no manager)
+
+The **Boot** page has a **Get temporary root** button. It runs the bundled
+[LSPrivilege](https://github.com/LSPosed/LSPrivilege) exploit (CVE-2026-43499)
+and starts a root command daemon that only GsiBoot can use. No KernelSU/APatch
+manager is installed, and root is gone after a reboot.
+
+> [!WARNING]
+> **Temporary root leaves SELinux permissive until a full reboot.** The exploit
+> switches SELinux to permissive mode and does not restore enforcing mode
+> afterwards. Reboot the device completely when you are done; that reboot also
+> removes the temporary root.
+
+- The kernel release (`uname -r`) must exactly match one of the profiles in
+  `assets/profiles`. If it does not, the button reports the missing profile.
+- The exploit sets SELinux permissive and it stays permissive until a full
+  reboot. Do not use temporary root as a daily driver.
+- Without a root manager, the guest scripts fall back to toybox instead of the
+  KernelSU busybox, and `resetprop` is unavailable. Some Android-version spoofing
+  fixes may therefore be skipped.
+
+The native backend is vendored from LSPrivilege under Apache-2.0; see
+`third_party/lsprivilege/` and `THIRD_PARTY_NOTICES.md`.
 
 ## Build
 
@@ -71,4 +97,11 @@ Discord of GsiBoot by Kotlin: https://discord.gg/aMghYBNyU4
 
 OneLineage: https://github.com/WeWaffles/OneLineage
 
-NOT MADE BY ME THIS IS A REUPLOAD TO GITHUB
+Temporary-root backend: [LSPrivilege](https://github.com/LSPosed/LSPrivilege)
+(Apache-2.0); see `THIRD_PARTY_NOTICES.md` for its upstream credits.
+
+## Continuation
+
+This repository is a continuation of **GsiBoot by Kotlin**. The original
+project, credits and Discord community remain with its author; this continuation
+keeps the existing credit lines and documents its changes.
