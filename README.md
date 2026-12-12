@@ -48,7 +48,7 @@ One UI 9 (Android 17) running as a guest via GsiBoot on a Poco X6 Pro:
 ## Requirements
 
 - ARM64 Android device. Boot with a KernelSU/APatch root shell, or use the built-in temporary root on supported kernels (see below).
-- JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools, and an Android NDK under the SDK's `ndk` directory.
+- JDK 17, Android SDK Platform 34 or later, Android SDK Build Tools 35.0.0 or later (older D8 versions fail on the bundled Commons Compress), and an Android NDK under the SDK's `ndk` directory.
 - A GSI system image you are allowed to use.
 
 ## Temporary root (no manager)
