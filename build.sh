@@ -77,14 +77,14 @@ APKSIGNER="$BT/apksigner"
 "$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -R "$OUT/res.zip" -A "$ROOT/assets" -o "$OUT/base.apk"
 
 SRCS=$(find "$ROOT/src" -name "*.java")
-javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/classes" $SRCS
+javac --release 8 -cp "$ANDROID_JAR:$ROOT/libs/*" -d "$OUT/classes" $SRCS
 
 cd "$OUT/classes"
 CLASSES=$(find . -name "*.class")
-"$D8" --lib "$ANDROID_JAR" --min-api 29 --output "$OUT/dex" $CLASSES
+"$D8" --lib "$ANDROID_JAR" --min-api 29 --output "$OUT/dex" $CLASSES "$ROOT"/libs/*.jar
 
 cd "$OUT/dex"
-jar uf "$OUT/base.apk" classes.dex
+jar uf "$OUT/base.apk" *.dex
 
 mkdir -p "$OUT/probe" "$OUT/probedex"
 javac --release 8 -cp "$ANDROID_JAR" -d "$OUT/probe" "$ROOT/probe/ProbeMain.java"
@@ -95,7 +95,7 @@ cp "$OUT/probedex/classes.dex" "$ROOT/assets/probe.dex"
 cd "$ROOT"
 "$AAPT2" link -I "$ANDROID_JAR" --manifest "$ROOT/AndroidManifest.xml" -R "$OUT/res.zip" -A "$ROOT/assets" -o "$OUT/base2.apk"
 cd "$OUT/dex"
-jar uf "$OUT/base2.apk" classes.dex
+jar uf "$OUT/base2.apk" *.dex
 mv "$OUT/base2.apk" "$OUT/base.apk"
 
 if [ -f "$OUT/lib/arm64-v8a/liblsprivilege.so" ]; then

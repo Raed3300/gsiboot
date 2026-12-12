@@ -32,13 +32,34 @@ final class Root {
 
     interface Log { void line(String s); }
 
+    static final String METHOD_AUTO = "auto", METHOD_SU = "su", METHOD_TEMP = "temp";
+    static final String[] METHOD_VALUES = {METHOD_AUTO, METHOD_SU, METHOD_TEMP};
+    static final String[] METHOD_LABELS = {
+        "Automatic (temporary root, then su)",
+        "KernelSU / APatch (su)",
+        "LSPrivilege temporary root"
+    };
+
     private static String socketPath;
+    private static String method = METHOD_AUTO;
 
     private Root() {}
 
-    /** Must run before any root command so the temp-root socket is known. */
+    /** Must run before any root command so the temp-root socket and method are known. */
     static void init(Context c) {
         socketPath = new File(tempDir(c), "rootd.sock").getAbsolutePath();
+        method = c.getSharedPreferences("gsiboot", Context.MODE_PRIVATE)
+                .getString("rootMethod", METHOD_AUTO);
+    }
+
+    static String method() { return method; }
+
+    static boolean usingTemp() { return METHOD_TEMP.equals(method) || METHOD_AUTO.equals(method); }
+
+    static void setMethod(Context c, String value) {
+        if (METHOD_SU.equals(value) || METHOD_TEMP.equals(value) || METHOD_AUTO.equals(value)) method = value;
+        else method = METHOD_AUTO;
+        c.getSharedPreferences("gsiboot", Context.MODE_PRIVATE).edit().putString("rootMethod", method).apply();
     }
 
     static File tempDir(Context c) {
@@ -55,12 +76,15 @@ final class Root {
 
     /** Runs one command as root and returns combined output. */
     static String run(String cmd) {
-        if (socketPresent()) {
+        if (usingTemp() && socketPresent()) {
             try {
                 return socketExec(cmd);
             } catch (IOException ignored) {
                 // Stale socket or daemon shutting down: fall through to su.
             }
+        }
+        if (!METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
+            return "ERR: temporary root is not running";
         }
         try {
             Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
@@ -92,12 +116,15 @@ final class Root {
 
     /** Starts a root process whose stdin we feed (used to stream big files into /data). */
     static Process open(String cmd) throws IOException {
-        if (socketPresent()) {
+        if (usingTemp() && socketPresent()) {
             try {
                 return new SocketProcess(cmd);
             } catch (IOException ignored) {
                 // Stale socket: fall back to su below.
             }
+        }
+        if (!METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
+            throw new IOException("temporary root is not running");
         }
         return new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
     }

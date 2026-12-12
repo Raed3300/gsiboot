@@ -652,7 +652,8 @@ if ! is_mounted "$ROOTFS/system/xbin"; then
     [ -f "$SU_SRC" ] && cp "$SU_SRC" "$ROOTFS/system/xbin/su" && chmod 755 "$ROOTFS/system/xbin/su"
     # The guest scripts use busybox, which lived at the host's /data/adb/ksu/bin path.
     # That path is read-only for the guest now, so leave a copy where it can never vanish.
-    BB_SRC=/data/adb/ksu/bin/busybox
+    BB_SRC=$STAGE/busybox
+    [ -f "$BB_SRC" ] || BB_SRC=/data/adb/ksu/bin/busybox
     [ -f "$BB_SRC" ] || BB_SRC=$(which busybox 2>/dev/null)
     [ -f "$BB_SRC" ] && cp "$BB_SRC" "$ROOTFS/system/xbin/busybox" && chmod 755 "$ROOTFS/system/xbin/busybox"
 fi

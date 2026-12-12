@@ -89,17 +89,17 @@ jobs:
           set -euo pipefail
           mkdir -p build/classes build/dex
 
-          javac --release 8 -cp "$ANDROID_JAR" -d build/classes $(find src -name '*.java')
+          javac --release 8 -cp "$ANDROID_JAR:libs/*" -d build/classes $(find src -name '*.java')
           "$BT/d8" --lib "$ANDROID_JAR" --min-api 29 --output build/dex \
-            $(find build/classes -name '*.class')
+            $(find build/classes -name '*.class') libs/*.jar
 
           # Link resources + assets (assets now include native binaries and probe.dex)
           "$BT/aapt2" compile --dir res -o build/res.zip
           "$BT/aapt2" link -I "$ANDROID_JAR" --manifest AndroidManifest.xml \
             -R build/res.zip -A assets -o build/base.apk
 
-          # Add classes.dex to the APK root
-          (cd build/dex && zip -q ../base.apk classes.dex)
+          # Add every generated dex (D8 can split large dependency sets).
+          (cd build/dex && zip -q ../base.apk *.dex)
 
           # Native executables must live under lib/<abi>/ (not assets/) so the
           # installer extracts them somewhere targetSdk 29+ may execute.

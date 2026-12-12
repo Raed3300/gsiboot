@@ -52,12 +52,22 @@ final class TempRoot {
     }
 
     /**
+     * Once the daemon is up the socket is preferred. An explicit su-only choice
+     * would hide the socket, so switch it back to automatic (which tries the
+     * socket first and keeps su as a fallback after a reboot).
+     */
+    private static void activate(Context c) {
+        if (Root.METHOD_SU.equals(Root.method())) Root.setMethod(c, Root.METHOD_AUTO);
+    }
+
+    /**
      * Starts the exploit and waits for the root daemon to answer.
      *
      * @return true when {@link Root} can run commands through the temp-root socket.
      */
     static boolean grant(Context c, Root.Log log) throws Exception {
         if (Root.tempRootAlive()) {
+            activate(c);
             log.line("temporary root is already active");
             return true;
         }
@@ -118,6 +128,7 @@ final class TempRoot {
         // daemon a moment to create its socket and answer a probe.
         for (int i = 0; i < 100; i++) {
             if (Root.tempRootAlive()) {
+                activate(c);
                 log.line("temporary root active: " + Root.run("id"));
                 return true;
             }

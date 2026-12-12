@@ -80,7 +80,7 @@ fi
 
 [ -f "$SYSTEM_IMG" ] || { log "ERROR: import a system image first"; exit 1; }
 [ -f "$USERDATA_IMG" ] || { log "ERROR: create the userdata image first"; exit 1; }
-[ -x "$BB" ] || { log "ERROR: busybox not found (KernelSU busybox required)"; exit 1; }
+[ -x "$BB" ] || { log "ERROR: busybox not found; open Settings and download BusyBox"; exit 1; }
 [ -f "$STAGE/zygote_exec" ] && [ -f "$STAGE/apexinfo" ] || { log "ERROR: zygote_exec/apexinfo missing (run step 1)"; exit 1; }
 
 # Refuse to start twice.

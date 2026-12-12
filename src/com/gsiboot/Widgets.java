@@ -33,7 +33,8 @@ final class Widgets {
     // ================================================================== icons
 
     static final class Icon extends Drawable {
-        static final int POWER = 0, LAYERS = 1, TUNE = 2, CHEVRON = 3, HOME = 4, SEARCH = 5, PLUS = 6, CHECK = 7;
+        static final int POWER = 0, LAYERS = 1, TUNE = 2, CHEVRON = 3, HOME = 4, SEARCH = 5, PLUS = 6, CHECK = 7,
+                CATALOG = 8, SETTINGS = 9;
         private final int type;
         private int color;
         private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -100,6 +101,22 @@ final class Widgets {
                 case CHECK:
                     path.moveTo(5, 12.8f); path.lineTo(10, 17.5f); path.lineTo(19, 7.5f);
                     cv.drawPath(path, p);
+                    break;
+                case CATALOG:
+                    for (int gy = 0; gy < 2; gy++) {
+                        for (int gx = 0; gx < 2; gx++) {
+                            cv.drawRoundRect(new RectF(4 + gx * 8, 4 + gy * 8, 10 + gx * 8, 10 + gy * 8), 1.6f, 1.6f, p);
+                        }
+                    }
+                    break;
+                case SETTINGS:
+                    cv.drawCircle(12, 12, 3.2f, p);
+                    cv.drawCircle(12, 12, 7.3f, p);
+                    for (int d = 0; d < 8; d++) {
+                        double a = Math.toRadians(d * 45);
+                        cv.drawLine(12 + 7.3f * (float) Math.cos(a), 12 + 7.3f * (float) Math.sin(a),
+                                12 + 9.5f * (float) Math.cos(a), 12 + 9.5f * (float) Math.sin(a), p);
+                    }
                     break;
                 default:
                     break;

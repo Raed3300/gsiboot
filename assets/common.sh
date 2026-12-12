@@ -20,10 +20,11 @@ BINDER_LIBS=host
 # its own libbinder/libc++ are the newer ones; the host's lack symbols the image needs.
 case ",${OVERLAYS-}," in *,image_binder,*) BINDER_LIBS=none ;; esac
 
-BB=$(which busybox 2>/dev/null)
+BB=$STAGE/busybox
+[ -x "$BB" ] || BB=$(which busybox 2>/dev/null)
 [ -x "$BB" ] || BB=/data/adb/ksu/bin/busybox
 [ -x "$BB" ] || BB=$(find /data/adb -name busybox 2>/dev/null | head -n 1)
-# Temporary root has no KernelSU busybox; toybox provides the applets used here.
+# Last resort only; the app downloads a static BusyBox so this is normally unused.
 [ -x "$BB" ] || BB=$(which toybox 2>/dev/null)
 RP=$(which resetprop 2>/dev/null)
 [ -x "$RP" ] || RP=/data/adb/ksu/bin/resetprop

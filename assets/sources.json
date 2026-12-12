@@ -1,0 +1,79 @@
+{
+  "name": "GsiBoot official GSI sources",
+  "version": 1,
+  "updated": "2026-12-12",
+  "gsis": [
+    {
+      "id": "pixelos-17",
+      "name": "PixelOS",
+      "version": "17",
+      "android": "Android 17",
+      "format": "xz",
+      "url": "https://github.com/Doze-off/PixelOS_GSI_treble/releases/download/2026-12-07/PixelOS-17.0-GSI_treble_arm64-ab-GAPPS-20261207.img.xz",
+      "notes": "GAPPS, arm64 A/B"
+    },
+    {
+      "id": "pixelos-16",
+      "name": "PixelOS",
+      "version": "16",
+      "android": "Android 16",
+      "format": "xz",
+      "url": "https://github.com/Doze-off/PixelOS_GSI_treble/releases/download/2026-06-28/PixelOS-16.2-GSI_treble_arm64-ab-20260628.img.xz",
+      "notes": "arm64 A/B"
+    },
+    {
+      "id": "infinity-x-4.3",
+      "name": "Infinity X",
+      "version": "4.3",
+      "android": "Android 17",
+      "format": "xz",
+      "url": "https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/download/2026-12-05/Infinity-X-4.3-GSI_treble_arm64-ab-GAPPS-Official-20261205.img.xz",
+      "notes": "GAPPS, official"
+    },
+    {
+      "id": "infinity-x-3.12",
+      "name": "Infinity X",
+      "version": "3.12",
+      "android": "Android 16",
+      "format": "xz",
+      "url": "https://github.com/Doze-off/ProjectInfinity-X_gsi/releases/download/2026-09-20/Infinity-X-3.12-GSI_treble_arm64-ab-GAPPS-Official-20260920.img.xz",
+      "notes": "GAPPS, official"
+    },
+    {
+      "id": "lineageos-24",
+      "name": "LineageOS",
+      "version": "24",
+      "android": "Android 17",
+      "format": "xz",
+      "url": "https://github.com/eyzner/LineageOS-GSI/releases/download/lineage-24.0-20261210/lineage-24.0-20261210-UNOFFICIAL-EROFS-arm64_buNE.img.xz",
+      "notes": "EROFS"
+    },
+    {
+      "id": "lineageos-23.2",
+      "name": "LineageOS",
+      "version": "23.2",
+      "android": "Android 16",
+      "format": "7z",
+      "url": "https://sourceforge.net/projects/misterztr-gsi/files/LineageOS/Android%2016/LineageOS-23.2-20260524-GAPPS-EROFS-GSI.7z/download",
+      "notes": "GAPPS, EROFS"
+    },
+    {
+      "id": "coloros-17.0.1-cn",
+      "name": "ColorOS",
+      "version": "17.0.1 CN",
+      "android": "Android 17",
+      "format": "raw",
+      "url": "https://pixeldrain.com/api/file/hAfN2GMX/info/zip/system.img",
+      "notes": "system.img"
+    },
+    {
+      "id": "one-ui-9.5",
+      "name": "One UI",
+      "version": "9.5",
+      "android": "Android 17",
+      "format": "raw",
+      "url": "https://pixeldrain.com/api/file/TsrGCVBL/info/zip/system.img",
+      "notes": "system.img"
+    }
+  ]
+}

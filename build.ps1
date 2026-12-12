@@ -85,14 +85,16 @@ if ($ndk) {
 if ($LASTEXITCODE) { throw "aapt2 failed" }
 
 $srcs = Get-ChildItem "$root\src" -Recurse -Filter *.java | ForEach-Object FullName
-& javac --release 8 -cp $android -d "$out\classes" @srcs
+& javac --release 8 -cp "$android;$root\libs\*" -d "$out\classes" @srcs
 if ($LASTEXITCODE) { throw "javac failed" }
 
 $classes = Get-ChildItem "$out\classes" -Recurse -Filter *.class | ForEach-Object FullName
-& "$($bt.FullName)\d8.bat" --lib $android --min-api 29 --output "$out\dex" @classes
+$libs = @(Get-ChildItem "$root\libs\*.jar" | ForEach-Object FullName)
+& "$($bt.FullName)\d8.bat" --lib $android --min-api 29 --output "$out\dex" @classes @libs
 if ($LASTEXITCODE) { throw "d8 failed" }
 
-Push-Location "$out\dex"; & jar uf "$out\base.apk" classes.dex; Pop-Location
+$dexes = @(Get-ChildItem "$out\dex\*.dex" | ForEach-Object Name)
+Push-Location "$out\dex"; & jar uf "$out\base.apk" @dexes; Pop-Location
 
 # Diagnostic class-loading probe for the guest (bundled as assets/probe.dex in the APK).
 New-Item -ItemType Directory "$out\probe", "$out\probedex" | Out-Null
@@ -104,7 +106,7 @@ if ($LASTEXITCODE) { throw "probe d8 failed" }
 Copy-Item "$out\probedex\classes.dex" "$root\assets\probe.dex" -Force
 Push-Location $root; & "$($bt.FullName)\aapt2.exe" link -I $android --manifest "$root\AndroidManifest.xml" -R "$out\res.zip" -A "$root\assets" -o "$out\base2.apk"; Pop-Location
 if ($LASTEXITCODE) { throw "aapt2 relink failed" }
-Push-Location "$out\dex"; & jar uf "$out\base2.apk" classes.dex; Pop-Location
+Push-Location "$out\dex"; & jar uf "$out\base2.apk" @dexes; Pop-Location
 Move-Item "$out\base2.apk" "$out\base.apk" -Force
 
 if (Test-Path "$out\lib\arm64-v8a\liblsprivilege.so") {
