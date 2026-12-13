@@ -18,6 +18,20 @@ if [ -z "$BT" ] || [ -z "$ANDROID_JAR" ]; then
     exit 1
 fi
 
+BT_NAME="$(basename "$BT")"
+BT_MAJOR="${BT_NAME%%.*}"
+case "$BT_MAJOR" in
+    ''|*[!0-9]*)
+        echo "Could not parse build-tools version '$BT_NAME'." >&2
+        exit 1
+        ;;
+esac
+if [ "$BT_MAJOR" -lt 35 ]; then
+    echo "Android build-tools 35 or newer is required (found $BT_NAME)." >&2
+    echo "D8 in build-tools 34 crashes on Commons Compress 1.28." >&2
+    exit 1
+fi
+
 OUT="$ROOT/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
@@ -106,10 +120,28 @@ fi
 
 "$ZIPALIGN" -f -p 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
-KS="$ROOT/debug.keystore"
+# Keep the same key that signed 0.5 so 0.6 installs as an upgrade. Override it
+# with GSIBOOT_KEYSTORE / GSIBOOT_KEYSTORE_PASS / GSIBOOT_KEY_ALIAS when signing
+# with a private key. The checked-in key is an identity, not a secret.
+KS="${GSIBOOT_KEYSTORE:-$ROOT/debug.keystore}"
+KS_PASS="${GSIBOOT_KEYSTORE_PASS:-android}"
+KEY_ALIAS="${GSIBOOT_KEY_ALIAS:-gsiboot}"
 if [ ! -f "$KS" ]; then
-    keytool -genkeypair -keystore "$KS" -storepass android -alias gsiboot -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GsiBoot" >/dev/null 2>&1
+    echo "Generating project keystore at $KS..."
+    keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" \
+        -alias "$KEY_ALIAS" -keypass "$KS_PASS" -keyalg RSA -keysize 2048 \
+        -validity 10000 -dname "CN=GsiBoot" >/dev/null 2>&1
 fi
 
-"$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias gsiboot --key-pass pass:android --out "$ROOT/GsiBoot.apk" "$OUT/aligned.apk"
+"$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --ks-key-alias "$KEY_ALIAS" \
+    --key-pass "pass:$KS_PASS" --out "$ROOT/GsiBoot.apk" "$OUT/aligned.apk"
+"$APKSIGNER" verify --verbose "$ROOT/GsiBoot.apk"
+if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$ROOT/GsiBoot.apk" | awk '{print $1}' > "$ROOT/GsiBoot.apk.sha256"
+elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$ROOT/GsiBoot.apk" | awk '{print $1}' > "$ROOT/GsiBoot.apk.sha256"
+fi
 echo "Built $ROOT/GsiBoot.apk"
+if [ -f "$ROOT/GsiBoot.apk.sha256" ]; then
+    echo "SHA-256: $(cat "$ROOT/GsiBoot.apk.sha256")"
+fi

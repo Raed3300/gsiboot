@@ -130,13 +130,14 @@
       <div class="section-head">
         <span class="kicker">GSI catalog</span>
         <h2>Download images on the phone</h2>
-        <p class="lead">The Catalog page reads the official <a href="https://github.com/Raed3300/gsi-sources">gsi-sources</a> <code>sources.json</code>, plus any source URL or local JSON file you add. Images are unpacked on the device — including <code>.xz</code>, <code>.gz</code>, <code>.zip</code>, <code>.tar</code> and <code>.7z</code> — and saved to GsiBoot's private image store. Nested layouts such as <code>system.img.xz</code> inside a zip or a <code>.tar.xz</code> are found automatically.</p>
+        <p class="lead">The Catalog page reads the official <a href="https://github.com/Raed3300/gsi-sources">gsi-sources</a> <code>sources.json</code>, plus any source URL or local JSON file you add. Images are unpacked on the device — including <code>.xz</code>, <code>.gz</code>, <code>.zip</code>, <code>.tar</code> and <code>.7z</code> — and saved to GsiBoot's private image store. Nested layouts such as <code>system.img.xz</code> inside a zip or a <code>.tar.xz</code> are found automatically. Search by Android version, variant, architecture or source, and filter to entries that publish a SHA-256.</p>
+        <p class="lead">Downloads check free space before starting, resume with HTTP Range, run in a foreground service and can be cancelled. Each entry can list mirror URLs, a size and a SHA-256; a mismatch is rejected before the image is extracted.</p>
       </div>
       <div class="warn" role="alert">
         <div class="sign">💡</div>
         <div>
           <h2>Custom sources</h2>
-          <p>Use <strong>Add source URL…</strong> or <strong>Import sources.json…</strong> to add your own catalog. The default source is maintained in the gsi-sources repository.</p>
+          <p>Use <strong>Add source URL…</strong> or <strong>Import sources.json…</strong> to add your own catalog. A URL is fetched and validated before it is stored; sources can be disabled or removed later. The default source is maintained in the gsi-sources repository.</p>
         </div>
       </div>
     </section>
@@ -145,7 +146,7 @@
       <div class="section-head">
         <span class="kicker">Temporary root</span>
         <h2>Root without a manager</h2>
-        <p class="lead">Choose a root method in Settings: KernelSU/APatch (<code>su</code>), or the built-in LSPrivilege temporary root on supported kernels. Temporary root starts a daemon that only GsiBoot can use — no KernelSU or APatch manager is installed, and the root is gone after a reboot.</p>
+        <p class="lead">Choose a root method in Settings: Automatic, a root manager (<code>su</code> via Magisk, KernelSU or APatch), or the built-in LSPrivilege temporary root on supported kernels. Temporary root starts a daemon that only GsiBoot can use — no manager is installed, and the root is gone after a reboot. <strong>Test root</strong> reports the backend, <code>id</code>, SELinux state and whether the temporary socket is alive.</p>
       </div>
       <div class="warn" role="alert">
         <div class="sign">⚠️</div>
@@ -161,7 +162,7 @@
       <div class="section-head">
         <span class="kicker">Settings</span>
         <h2>Root method, BusyBox and Shizuku</h2>
-        <p class="lead">Pick <strong>Automatic</strong>, <strong>KernelSU/APatch</strong> or <strong>LSPrivilege temporary root</strong>. The same page downloads or reinstalls the static BusyBox, and can install, open or configure Shizuku. Shizuku is optional and cannot replace root for booting a guest.</p>
+        <p class="lead">Pick <strong>Automatic</strong>, <strong>Root manager (su)</strong> or <strong>LSPrivilege temporary root</strong>. The same page downloads or reinstalls the static BusyBox, checks for updates from GitHub, and can install, open or configure Shizuku. Shizuku is optional tooling: it does not grant root and cannot boot a guest.</p>
       </div>
     </section>
 
@@ -169,7 +170,7 @@
       <div class="section-head">
         <span class="kicker">Build from source</span>
         <h2>No Gradle required</h2>
-        <p class="lead">You need JDK 17, Android SDK Platform 34+ with Build Tools, and an Android NDK under the SDK's <code>ndk</code> directory. Set <code>ANDROID_HOME</code> if the SDK is not in the default location.</p>
+        <p class="lead">You need JDK 17, Android SDK Platform 34+ with Build Tools 35+ (older D8 versions fail on Commons Compress), and an Android NDK under the SDK's <code>ndk</code> directory. Set <code>ANDROID_HOME</code> if the SDK is not in the default location. Run <code>./test.sh</code> for the desktop tests.</p>
       </div>
       <div class="build-grid">
         <div>
@@ -186,10 +187,10 @@
         </div>
         <div>
           <div class="platform">Output</div>
-          <div class="code">GsiBoot.apk <span class="c"># debug-signed</span></div>
+          <div class="code">GsiBoot.apk + .sha256 <span class="c"># stable project key</span></div>
         </div>
       </div>
-      <p class="note">The scripts compile the Java and ARM64 native helpers, package the runtime assets and create a locally signed APK. Prebuilt development APKs are published under <a href="https://github.com/Raed3300/gsiboot/releases">Releases</a>.</p>
+      <p class="note">The scripts compile the Java and ARM64 native helpers, package the runtime assets and create a release-signed APK plus a SHA-256 file. Prebuilt APKs and checksums are published under <a href="https://github.com/Raed3300/gsiboot/releases">Releases</a>.</p>
     </section>
   </div>
 </main>

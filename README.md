@@ -23,17 +23,20 @@ GsiBoot by Kotlin boots an Android Generic System Image (GSI) as a userspace gue
 
 **This repository is a continuation of GsiBoot by Kotlin.** The original project, name and credits remain with its author.
 
-Running it requires an ARM64 Android device, KernelSU/APatch/`su` **or** the built-in temporary root, and a GSI image (download one in the Catalog or provide your own).
+Running it requires an ARM64 Android device, Magisk/KernelSU/APatch/`su` **or** the built-in temporary root, and a GSI image (download one in the Catalog or provide your own).
 
 ## Highlights
 
 - **Nothing is flashed** — the guest is assembled from loop devices and temporary mounts, and a reboot always returns to the host.
 - **Private guest userdata** — apps, accounts and settings live in a separate image file.
-- **ext4 and EROFS** — system images are accepted plain, gzip-compressed or Android sparse.
+- **ext4 and EROFS** — system images are accepted plain, Android sparse, or inside `.xz`, `.gz`, `.zip`, `.tar` and `.7z` containers.
 - **Custom patches** — enable only the fixes your GSI needs, save the selection as a profile, and export/import profiles as a file to share them.
 - **Automatic fallback** — if the guest does not come up in time, GsiBoot restores the host automatically.
-- **GSI catalog** — browse and download system images directly on the phone from the official gsi-sources list or your own `sources.json`.
-- **Two root modes** — use KernelSU/APatch/`su`, or grant GsiBoot temporary root with the bundled LSPrivilege exploit. Choose the mode in Settings.
+- **GSI catalog** — browse, search and download system images directly on the phone from the official gsi-sources list or your own `sources.json`, with mirrors, ETag caching and optional SHA-256 verification.
+- **Safe downloads** — free space is checked before starting, downloads resume with HTTP Range, run in a foreground service and can be cancelled. The library also verifies ext4 images with `e2fsck -fn`.
+- **Pre-boot checklist** — root, kernel profile, image, userdata, BusyBox, SELinux, storage and battery are checked before the screen goes black.
+- **Diagnostics** — copy or share the activity log, or export a zip with the log, kernel, root backend, image list and config.
+- **Two root modes** — use Magisk/KernelSU/APatch/`su`, or grant GsiBoot temporary root with the bundled LSPrivilege exploit. Choose the mode in Settings.
 
 ## Demo
 
@@ -90,23 +93,55 @@ format.
 - `.xz`, `.gz`, `.zip`, `.tar` and `.7z` archives are unpacked on the device
   (7z uses Apache Commons Compress). Layers are peeled recursively, so a
   `system.img.xz` inside a zip or a `.tar.xz` is found automatically.
-- The Library upload accepts `.img`, `.xz`, `.gz` and `.zip` directly.
-- Add another source with **Add source URL…**, or import a local `sources.json`
-  with **Import sources.json…**. Custom sources are stored in GsiBoot's private
-  data and can be removed again.
+- The Library upload accepts `.img`, `.raw`, `.xz`, `.gz`, `.zip`, `.tar` and `.7z`
+  files; all of them go through the same extractor.
+- Add another source with **Add source URL…** (it is fetched and validated before
+  it is stored), or import a local `sources.json` with **Import sources.json…**.
+  Custom sources can be disabled or removed again.
+- Search the catalog by Android version, variant, architecture, source or notes,
+  and optionally show only entries with a published SHA-256.
 
-Downloads go to GsiBoot's private image store; your phone's system partition is
-never written.
+`Sources.Entry` understands these optional fields, so a source can publish
+integrity data and usable metadata:
+
+```json
+{
+  "name": "PixelOS",
+  "version": "17",
+  "android": "Android 17",
+  "variant": "GAPPS",
+  "arch": "arm64-ab",
+  "date": "2026-12-07",
+  "format": "xz",
+  "url": "https://example.invalid/PixelOS-17.img.xz",
+  "urls": ["https://mirror.example.invalid/PixelOS-17.img.xz"],
+  "size": 2147483648,
+  "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+  "notes": "official"
+}
+```
+
+If `sha256` or `size` is present, the download is rejected when the artifact does
+not match. Entries without them are marked **unverified** in the catalog.
+
+Downloads are cached first so they can resume after an interruption, are hashed
+before extraction, and run in a foreground service with a cancel action. Free
+space in the app cache and the image store is checked before the transfer
+starts. The final image goes to GsiBoot's private image store; your phone's
+system partition is never written.
 
 ## Settings
 
 The **Settings** page lets you:
 
-- Choose **Automatic**, **KernelSU/APatch (`su`)** or **LSPrivilege temporary
-  root** as the root method.
+- Choose **Automatic**, **Root manager (`su`)** (Magisk, KernelSU or APatch) or
+  **LSPrivilege temporary root** as the root method, and run **Test root** to see
+  `id`, SELinux and which backend answered.
 - Download or reinstall the static ARM64 **BusyBox** used by the guest scripts.
-- Install, open or configure **Shizuku** (optional; Shizuku cannot replace root
-  for booting a guest).
+- Install, open or configure **Shizuku**. Shizuku is explicitly optional tooling:
+  it does not grant root and cannot boot the guest.
+- Check for updates against the GitHub releases page (the app never downloads or
+  installs an APK by itself) and replay the first-run setup guide.
 
 ## Build
 
@@ -118,7 +153,9 @@ The build looks for the SDK in `ANDROID_HOME`, falling back to the platform defa
 | macOS | `chmod +x build.sh && ./build.sh` | `~/Library/Android/sdk` |
 | Linux | `chmod +x build_linux.sh && ./build_linux.sh` | `~/Android/Sdk` |
 
-The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create a locally debug-signed `GsiBoot.apk`.
+The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create `GsiBoot.apk` signed with the stable project key (`debug.keystore`, password `android`). This is the same key that signed 0.5, so 0.6 installs as an upgrade over an existing copy. The checked-in key is an identity, not a secret. Set `GSIBOOT_KEYSTORE`, `GSIBOOT_KEYSTORE_PASS` and `GSIBOOT_KEY_ALIAS` to sign with your own key. The build also writes `GsiBoot.apk.sha256` and refuses build-tools older than 35.
+
+Run `./test.sh` for the desktop tests (names, archive extraction and magic detection).
 
 ## Custom patches
 
@@ -137,6 +174,36 @@ Temporary-root integration: MIT (`LICENSE-MIT`). Temporary-root exploit backend:
 downloaded at runtime from
 [busybox-static](https://github.com/ricklou2/busybox-static) (GPL-2.0). See
 `THIRD_PARTY_NOTICES.md` for all credits.
+
+## Safety and recovery
+
+- The **Boot** button opens a pre-boot checklist instead of asking for a blind
+  confirmation. Fatal items (root, image, userdata, BusyBox, kernel profile) are
+  called out, while low battery, storage and SELinux are warnings.
+- Temporary root leaves SELinux permissive until a full reboot. The checklist and
+  Settings repeat that warning; reboot when you are done.
+- If the temporary-root socket dies, Automatic mode falls back to `su` and logs
+  the fallback. Temporary-only mode stops with an error instead of silently using
+  another backend.
+- **Diagnostics** exports `report.txt`, `activity.log` and `config.txt` to a zip.
+  The report includes the kernel, root backend, SELinux, image list and storage.
+
+## Changelog
+
+### 0.6
+
+- Verified catalog downloads (`sha256`/`size`), free-space checks, resumable
+  HTTP Range downloads, foreground download service with cancel, and mirror URLs.
+- Pre-boot checklist, copy/share log, diagnostics zip and a rolling last-boot log.
+- Library accepts 7z uploads, shows image metadata and verifies ext4 images.
+- Catalog search/filter, enabled/disabled sources, ETag caching and source
+  validation before adding.
+- Root backend detection (Magisk/KernelSU/APatch/temporary), socket-fallback
+  warnings and a Test root action.
+- First-run setup guide, per-page scroll memory, tablet/landscape width cap and
+  an in-app update check.
+- Stable project signing key (the same key as 0.5), `GsiBoot.apk.sha256`, desktop
+  tests and an early build-tools version check.
 
 ## Continuation
 

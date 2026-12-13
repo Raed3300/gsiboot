@@ -2,16 +2,20 @@ package com.gsiboot;
 
 import android.app.Activity;
 import android.app.Dialog;
+import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.text.Editable;
@@ -30,11 +34,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -47,12 +54,14 @@ import com.gsiboot.Widgets.M3Switch;
 import com.gsiboot.Widgets.MorphButton;
 
 public class MainActivity extends Activity {
-    private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2, PICK_EXPORT = 3, PICK_IMPORT = 4, PICK_SOURCES = 5;
+    private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2, PICK_EXPORT = 3, PICK_IMPORT = 4,
+            PICK_SOURCES = 5, PICK_DIAGNOSTICS = 6;
     private static final String S = Root.STAGE;
     private static final int PAGES = 5;
 
     private M3 m;
     private final ScrollView[] scrolls = new ScrollView[PAGES];
+    private final int[] scrollPos = new int[PAGES];
     private Widgets.NavBar nav;
     private int page = -1;
 
@@ -72,18 +81,30 @@ public class MainActivity extends Activity {
 
     // Library page
     private Picker imagePick, udPick, profilePick;
+    private TextView imageInfo;
 
     // Catalog page
     private LinearLayout catalogList, catalogSources;
     private TextView catalogStatus;
+    private EditText catalogSearchBox;
+    private M3Switch catalogVerified;
+    private final List<Sources.Entry> catalogEntries = new ArrayList<>();
+    private String catalogQuery = "";
+    private boolean catalogVerifiedOnly;
+    private boolean downloadRunning;
 
     // Settings page
     private Picker rootPick;
-    private TextView busyboxStatus, shizukuStatus;
+    private TextView busyboxStatus, shizukuStatus, rootTestStatus;
     private boolean busyboxReady;
     private boolean busyboxStaged;
     private boolean catalogLoading;
     private boolean settingsLock;
+
+    // Diagnostics and downloads
+    private final StringBuilder history = new StringBuilder();
+    private File logFile;
+    private BroadcastReceiver downloadReceiver;
 
     // Fixes page: overlay library (assets/overlay_library.txt): fix id -> switch, and the one-tap bundles.
     private final Map<String, M3Switch> fixBoxes = new LinkedHashMap<>();
@@ -107,9 +128,54 @@ public class MainActivity extends Activity {
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         prefs = getSharedPreferences("gsiboot", MODE_PRIVATE);
         Root.init(this);
+        logFile = new File(getFilesDir(), "last-boot.log");
+        if (logFile.length() > (2L << 20)) logFile.delete();
         m = new M3(this);
         buildUi();
+        registerDownloadReceiver();
+        requestNotificationPermission();
         refresh();
+        if (!prefs.getBoolean("onboarded", false)) maybeOnboard();
+    }
+
+    @Override protected void onDestroy() {
+        if (downloadReceiver != null) {
+            try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
+            downloadReceiver = null;
+        }
+        super.onDestroy();
+    }
+
+    private void requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 90);
+        }
+    }
+
+    private void registerDownloadReceiver() {
+        downloadReceiver = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                String state = intent.getStringExtra(DownloadService.EXTRA_STATE);
+                String text = intent.getStringExtra(DownloadService.EXTRA_TEXT);
+                if (text != null) log(text);
+                if (DownloadService.STATE_PROGRESS.equals(state)) {
+                    if (catalogStatus != null) catalogStatus.setText(text);
+                } else if (DownloadService.STATE_DONE.equals(state)) {
+                    downloadRunning = false;
+                    toast(text == null ? "Download complete" : text);
+                    loadCatalog();
+                    refresh();
+                } else {
+                    downloadRunning = false;
+                    toast(text == null ? state : text);
+                    refresh();
+                }
+            }
+        };
+        IntentFilter filter = new IntentFilter(DownloadService.ACTION_UPDATE);
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(downloadReceiver, filter);
     }
 
     // ------------------------------------------------------------------ small builders
@@ -141,7 +207,10 @@ public class MainActivity extends Activity {
 
     private LinearLayout pageBox() {
         LinearLayout c = vertical();
-        c.setPadding(m.dp(20), m.dp(24), m.dp(20), m.dp(28));
+        // Keep text lines readable on tablets and in landscape instead of stretching edge to edge.
+        int screen = getResources().getDisplayMetrics().widthPixels;
+        int side = Math.max(m.dp(20), (screen - m.dp(780)) / 2);
+        c.setPadding(side, m.dp(24), side, m.dp(28));
         return c;
     }
 
@@ -243,7 +312,7 @@ public class MainActivity extends Activity {
     }
 
     private static String clean(String n) {
-        return n == null ? "" : n.trim().replaceAll("[^A-Za-z0-9._-]", "_");
+        return Names.clean(n);
     }
 
     // ------------------------------------------------------------------ drop-down field
@@ -265,6 +334,7 @@ public class MainActivity extends Activity {
             view.setBackground(m.outlined(0, m.outline, 18, 1));
             view.setPadding(m.dp(18), m.dp(12), m.dp(14), m.dp(12));
             view.setClickable(true);
+            view.setContentDescription(label);
             LinearLayout col = vertical();
             col.addView(m.text(label, 12, m.onSurfaceVariant, 600));
             value = m.text("", 17, m.onSurface, 650);
@@ -363,6 +433,8 @@ public class MainActivity extends Activity {
 
     private void showPage(int i, boolean animate) {
         if (i == page) return;
+        if (page >= 0 && scrolls[page] != null) scrollPos[page] = scrolls[page].getScrollY();
+        final int target = i;
         int old = page;
         page = i;
         prefs.edit().putInt("page", i).apply();
@@ -372,6 +444,7 @@ public class MainActivity extends Activity {
             s.animate().cancel();
             if (k == i) {
                 s.setVisibility(View.VISIBLE);
+                s.post(() -> s.scrollTo(0, scrollPos[target]));
                 if (animate && old >= 0) {
                     s.setAlpha(0f);
                     s.setTranslationX(m.dp(i > old ? 28 : -28));
@@ -449,10 +522,7 @@ public class MainActivity extends Activity {
         wavy.setVisibility(View.GONE);
         c.addView(wavy, lp(-1, -2, 12));
 
-        bootBtn = btn("Boot guest", Widgets.FILLED, new Icon(Icon.POWER, 0), v -> confirm(
-            "This stops the current Android UI and starts the uploaded system. If it fails the app reverts "
-                + "automatically; holding power to reboot always restores the phone (nothing is flashed).",
-            () -> task("boot", this::doBoot)));
+        bootBtn = btn("Boot guest", Widgets.FILLED, new Icon(Icon.POWER, 0), v -> doPrebootCheck());
         bootBtn.setTextSize(18);
         c.addView(bootBtn, lp(-1, m.dp(72), 14));
 
@@ -470,7 +540,7 @@ public class MainActivity extends Activity {
 
         LinearLayout two = new LinearLayout(this);
         returnBtn = btn("Return to host", Widgets.TONAL, new Icon(Icon.HOME, 0), v -> task("return", this::doReturn));
-        setupBtn = btn("Check root", Widgets.OUTLINE, null, v -> task("setup", this::doSetup));
+        setupBtn = btn("Test root", Widgets.OUTLINE, null, v -> task("setup", this::doSetup));
         two.addView(returnBtn, new LinearLayout.LayoutParams(0, m.dp(56), 1.4f));
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(0, m.dp(56), 1f);
         sp.leftMargin = m.dp(10);
@@ -503,22 +573,23 @@ public class MainActivity extends Activity {
         c.addView(opt, lp(-1, -2, 12));
 
         // Activity log
-        LinearLayout head = new LinearLayout(this);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        head.addView(section("Activity"), new LinearLayout.LayoutParams(0, -2, 1));
-        head.addView(btn("Boot logs", Widgets.TEXT, null, v -> task("logs", () -> {
+        c.addView(section("Activity"), lp(-2, -2, 26));
+        Widgets.Flow logActions = new Widgets.Flow(this, m.dp(8));
+        logActions.addView(btn("Boot logs", Widgets.TEXT, null, v -> task("logs", () -> {
             for (String f : new String[] {"switch.log", "takeover.log", "sf.log", "derive_classpath.log", "zygote_stderr.log", "guard.log"}) {
                 log("--- " + f);
                 log(Root.run("tail -n 40 " + S + "/" + f + " 2>&1"));
             }
-        })), new LinearLayout.LayoutParams(-2, m.dp(40)));
-        head.addView(btn("Copy", Widgets.TEXT, null, v -> {
+        })), new ViewGroupLP(m.dp(40)));
+        logActions.addView(btn("Copy", Widgets.TEXT, null, v -> {
             ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("GsiBoot log", logView.getText()));
             toast("Log copied");
-        }), new LinearLayout.LayoutParams(-2, m.dp(40)));
-        head.addView(btn("Clear", Widgets.TEXT, null, v -> logView.setText("")), new LinearLayout.LayoutParams(-2, m.dp(40)));
-        c.addView(head, lp(-1, -2, 26));
+        }), new ViewGroupLP(m.dp(40)));
+        logActions.addView(btn("Share", Widgets.TEXT, null, v -> shareLog()), new ViewGroupLP(m.dp(40)));
+        logActions.addView(btn("Diagnostics", Widgets.TEXT, null, v -> exportDiagnostics()), new ViewGroupLP(m.dp(40)));
+        logActions.addView(btn("Clear", Widgets.TEXT, null, v -> { logView.setText(""); history.setLength(0); }), new ViewGroupLP(m.dp(40)));
+        c.addView(logActions, lp(-1, -2, 6));
 
         logView = new TextView(this);
         logView.setTypeface(android.graphics.Typeface.MONOSPACE);
@@ -526,6 +597,7 @@ public class MainActivity extends Activity {
         logView.setTextColor(m.onSurface);
         logView.setTextIsSelectable(true);
         logView.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+        logView.setContentDescription("Activity log");
         logView.setText("");
         logScroll = new ScrollView(this);
         logScroll.setBackground(m.shape(m.containerLow, 24));
@@ -544,8 +616,13 @@ public class MainActivity extends Activity {
         LinearLayout img = card(m.containerLow, 28, 18);
         imagePick = new Picker("System image", () -> prefs.edit().putString("image", imagePick.get()).apply());
         img.addView(imagePick.view, new LinearLayout.LayoutParams(-1, -2));
+        imageInfo = m.body("");
+        imageInfo.setTextSize(12);
+        img.addView(imageInfo, lp(-1, -2, 6));
         Widgets.Flow imgRow = new Widgets.Flow(this, m.dp(8));
         imgRow.addView(btn("Upload image", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> pick(PICK_SYSTEM)), new ViewGroupLP(m.dp(46)));
+        imgRow.addView(btn("Verify", Widgets.TEXT, null, v ->
+            task("verify image", () -> verifyImage(imagePick.get()))), new ViewGroupLP(m.dp(46)));
         imgRow.addView(btn("Rename", Widgets.TEXT, null, v -> ask("Rename image", imagePick.get(), n ->
             task("rename", () -> rename("images", imagePick.get(), ".raw", n, "image")))), new ViewGroupLP(m.dp(46)));
         imgRow.addView(btn("Delete", Widgets.DANGER, null, v -> confirm("Delete the selected system image file?", () ->
@@ -618,6 +695,11 @@ public class MainActivity extends Activity {
         row.addView(btn("Refresh", Widgets.TONAL, null, v -> loadCatalog()), new ViewGroupLP(m.dp(46)));
         row.addView(btn("Add source URL…", Widgets.TEXT, new Icon(Icon.PLUS, 0), v -> addSourceUrl()), new ViewGroupLP(m.dp(46)));
         row.addView(btn("Import sources.json…", Widgets.TEXT, null, v -> pick(PICK_SOURCES)), new ViewGroupLP(m.dp(46)));
+        row.addView(btn("Cancel download", Widgets.DANGER, null, v -> {
+            if (!downloadRunning) { toast("No download is running"); return; }
+            DownloadService.cancel(this);
+            toast("Cancelling…");
+        }), new ViewGroupLP(m.dp(46)));
         sources.addView(row, lp(-1, -2, 14));
         sources.addView(m.body("The official default is github.com/Raed3300/gsi-sources. Custom sources can be a URL or a local JSON file."), lp(-1, -2, 8));
         c.addView(sources, lp(-1, -2, 10));
@@ -625,6 +707,38 @@ public class MainActivity extends Activity {
         catalogStatus = m.body("Loading catalog…");
         catalogStatus.setTextSize(14);
         c.addView(catalogStatus, lp(-1, -2, 16));
+
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setBackground(m.shape(m.containerHigh, 28));
+        searchBox.setPadding(m.dp(18), 0, m.dp(18), 0);
+        searchBox.addView(Widgets.iconView(m, Icon.SEARCH, m.onSurfaceVariant, 22));
+        catalogSearchBox = new EditText(this);
+        catalogSearchBox.setHint("Search Android version, variant, source…");
+        catalogSearchBox.setSingleLine(true);
+        catalogSearchBox.setTextSize(16);
+        catalogSearchBox.setTextColor(m.onSurface);
+        catalogSearchBox.setHintTextColor(m.onSurfaceVariant);
+        catalogSearchBox.setBackground(null);
+        catalogSearchBox.setPadding(m.dp(12), m.dp(14), 0, m.dp(14));
+        catalogSearchBox.setContentDescription("Search GSI catalog");
+        catalogSearchBox.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b2, int c2) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b2, int c2) {}
+            @Override public void afterTextChanged(Editable e) {
+                catalogQuery = e.toString().trim();
+                renderCatalog();
+            }
+        });
+        searchBox.addView(catalogSearchBox, new LinearLayout.LayoutParams(0, -2, 1));
+        c.addView(searchBox, lp(-1, m.dp(56), 10));
+
+        catalogVerified = new M3Switch(m);
+        catalogVerified.setListener((s, on) -> {
+            catalogVerifiedOnly = on;
+            renderCatalog();
+        });
+        c.addView(switchRow("Verified only", "Only entries with a published SHA-256", catalogVerified), lp(-1, -2, 10));
 
         c.addView(section("Available images"), lp(-2, -2, 10));
         catalogList = vertical();
@@ -651,6 +765,15 @@ public class MainActivity extends Activity {
             col.addView(d, lp(-2, -2, 2));
             row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             if (index > 0) {
+                M3Switch enabled = new M3Switch(m);
+                enabled.setChecked(s.enabled);
+                enabled.setListener((sw, on) -> {
+                    Sources.setEnabled(this, index, on);
+                    loadCatalog();
+                });
+                LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(-2, -2);
+                ep.leftMargin = m.dp(8);
+                row.addView(enabled, ep);
                 row.addView(btn("Remove", Widgets.DANGER, null, v ->
                     confirm("Remove the source \"" + s.name + "\"?", () -> {
                         Sources.remove(this, index);
@@ -672,13 +795,25 @@ public class MainActivity extends Activity {
         box.addView(url, lp(-1, -2, 10));
         dialog("Add GSI source", null, box, "Add", () -> {
             String u = url.getText().toString().trim();
+            String n = name.getText().toString().trim();
             if (!u.startsWith("http://") && !u.startsWith("https://")) {
                 toast("Source URL must start with http:// or https://");
                 return;
             }
-            Sources.addUrl(this, name.getText().toString().trim(), u);
-            rebuildSources();
-            loadCatalog();
+            toast("Checking source…");
+            new Thread(() -> {
+                try {
+                    int count = Sources.countUrl(u);
+                    Sources.addUrl(this, n, u);
+                    runOnUiThread(() -> {
+                        rebuildSources();
+                        loadCatalog();
+                        toast(count + " images added");
+                    });
+                } catch (Exception e) {
+                    runOnUiThread(() -> toast("Source rejected: " + e.getMessage()));
+                }
+            }).start();
         }, "Cancel");
     }
 
@@ -689,7 +824,10 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             List<Sources.Entry> entries = new ArrayList<>();
             StringBuilder errors = new StringBuilder();
+            int enabled = 0;
             for (Sources.Source source : Sources.list(this)) {
+                if (!source.enabled) continue;
+                enabled++;
                 try {
                     entries.addAll(Sources.fetch(this, source));
                 } catch (Exception e) {
@@ -703,48 +841,95 @@ public class MainActivity extends Activity {
             });
             final List<Sources.Entry> found = entries;
             final String error = errors.toString();
+            final int sourceCount = enabled;
             runOnUiThread(() -> {
                 catalogLoading = false;
                 if (catalogStatus == null) return;
                 catalogStatus.setText(found.isEmpty()
                         ? (error.isEmpty() ? "No images in these sources." : "Could not load: " + error)
-                        : found.size() + " images from " + Sources.list(this).size() + " source(s)"
+                        : found.size() + " images from " + sourceCount + " source(s)"
                           + (error.isEmpty() ? "" : " · some sources failed: " + error));
-                renderCatalog(found);
+                catalogEntries.clear();
+                catalogEntries.addAll(found);
+                renderCatalog();
             });
         }).start();
     }
 
-    private void renderCatalog(List<Sources.Entry> entries) {
+    private void renderCatalog() {
         if (catalogList == null) return;
         catalogList.removeAllViews();
         String selected = prefs.getString("image", "");
-        for (Sources.Entry entry : entries) {
+        int shown = 0;
+        for (Sources.Entry entry : catalogEntries) {
+            if (!entry.matches(catalogQuery)) continue;
+            if (catalogVerifiedOnly && !entry.verified()) continue;
+            shown++;
             LinearLayout card = card(m.containerLow, 26, 18);
             LinearLayout top = new LinearLayout(this);
             top.setGravity(Gravity.CENTER_VERTICAL);
             LinearLayout col = vertical();
             col.addView(m.text(entry.label(), 17, m.onSurface, 700));
-            String meta = (entry.android.isEmpty() ? "" : entry.android + " · ") + entry.format.toUpperCase();
-            col.addView(m.body(meta), lp(-2, -2, 2));
+
+            StringBuilder meta = new StringBuilder();
+            if (!entry.android.isEmpty()) meta.append(entry.android);
+            if (!entry.format.isEmpty()) {
+                if (meta.length() > 0) meta.append(" · ");
+                meta.append(entry.format.toUpperCase());
+            }
+            if (!entry.arch.isEmpty()) {
+                if (meta.length() > 0) meta.append(" · ");
+                meta.append(entry.arch);
+            }
+            if (entry.size > 0) {
+                if (meta.length() > 0) meta.append(" · ");
+                meta.append(Names.humanBytes(entry.size));
+            }
+            if (!entry.date.isEmpty()) {
+                if (meta.length() > 0) meta.append(" · ");
+                meta.append(entry.date);
+            }
+            col.addView(m.body(meta.toString()), lp(-2, -2, 2));
             top.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             boolean isSelected = selected.equals(GsiDownload.slug(entry));
             MorphButton action = btn(isSelected ? "Downloaded" : "Download",
-                    isSelected ? Widgets.TEXT : Widgets.TONAL, null, v ->
-                confirm("Download " + entry.label() + "?\n\nThe image is written to GsiBoot's private system-image store, "
-                        + "not to your phone's system partition.", () ->
-                    task("download", () -> {
-                        runOnUiThread(() -> { if (catalogStatus != null) catalogStatus.setText("Downloading " + entry.label() + "…"); });
-                        GsiDownload.run(this, entry, this::log);
-                        runOnUiThread(() -> { toast(entry.label() + " downloaded"); loadCatalog(); });
-                    })));
+                    isSelected ? Widgets.TEXT : Widgets.TONAL, null, v -> startCatalogDownload(entry));
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-2, m.dp(44));
             ap.leftMargin = m.dp(12);
             top.addView(action, ap);
             card.addView(top);
-            card.addView(m.body(entry.source + (entry.url.contains("pixeldrain") ? " · pixeldrain" : "")), lp(-1, -2, 8));
+
+            StringBuilder detail = new StringBuilder(entry.source);
+            if (entry.urls.size() > 1) detail.append(" · ").append(entry.urls.size()).append(" mirrors");
+            if (entry.verified()) detail.append(" · SHA-256 ✓");
+            else detail.append(" · unverified");
+            if (!entry.notes.isEmpty()) detail.append(" · ").append(entry.notes);
+            card.addView(m.body(detail.toString()), lp(-1, -2, 8));
             catalogList.addView(card, lp(-1, -2, 10));
         }
+        if (shown == 0) {
+            catalogList.addView(m.body(catalogEntries.isEmpty()
+                    ? "No images loaded yet."
+                    : "No images match this search."), lp(-1, -2, 10));
+        }
+    }
+
+    private void startCatalogDownload(Sources.Entry entry) {
+        if (downloadRunning) {
+            toast("A download is already running");
+            return;
+        }
+        String space = entry.size > 0
+                ? "\n\nDownload size: " + Names.humanBytes(entry.size)
+                + ". The download and extraction need free space in the app cache and image store."
+                : "\n\nFree space is checked before the download starts.";
+        confirm("Download " + entry.label() + "?\n\nThe image is written to GsiBoot's private system-image store, "
+                + "not to your phone's system partition." + space, () -> {
+            downloadRunning = true;
+            log("starting download: " + entry.label());
+            if (catalogStatus != null) catalogStatus.setText("Starting " + entry.label() + "…");
+            DownloadService.start(this, entry);
+        });
     }
 
     // ------------------------------------------------------------------ page 5: Settings
@@ -759,9 +944,14 @@ public class MainActivity extends Activity {
         rootPick.set(Arrays.asList(Root.METHOD_LABELS), labelForMethod(Root.method()));
         rc.addView(rootPick.view, new LinearLayout.LayoutParams(-1, -2));
         rc.addView(m.body("Automatic uses the LSPrivilege temporary root when its socket is active, then falls back to su. "
-                + "KernelSU/APatch always uses su. Temporary root never falls back to su."), lp(-1, -2, 12));
+                + "Root manager always uses su (Magisk, KernelSU or APatch). Temporary root never falls back to su."),
+                lp(-1, -2, 12));
         rc.addView(m.body("Temporary root leaves SELinux permissive until a full reboot. Reboot when you are done."),
                 lp(-1, -2, 8));
+        rootTestStatus = m.body("Root has not been tested yet.");
+        rc.addView(rootTestStatus, lp(-1, -2, 10));
+        rc.addView(btn("Test root", Widgets.TONAL, null, v -> task("root test", this::doSetup)),
+                lp(-1, m.dp(46), 10));
         c.addView(rc, lp(-1, -2, 10));
 
         c.addView(section("BusyBox"), lp(-2, -2, 28));
@@ -787,9 +977,26 @@ public class MainActivity extends Activity {
         sh.addView(btn("Get Shizuku", Widgets.TONAL, null, v ->
                 openUrl("https://shizuku.rikka.app/download/")), new ViewGroupLP(m.dp(46)));
         sh.addView(btn("Open Shizuku", Widgets.TEXT, null, v -> openShizuku()), new ViewGroupLP(m.dp(46)));
+        sh.addView(btn("Check again", Widgets.TEXT, null, v -> {
+            refreshSettingsUi();
+            toast(isShizukuInstalled() ? "Shizuku is installed" : "Shizuku is not installed");
+        }), new ViewGroupLP(m.dp(46)));
         sh.addView(btn("Setup help", Widgets.TEXT, null, v -> showShizukuHelp()), new ViewGroupLP(m.dp(46)));
         sc.addView(sh, lp(-1, -2, 14));
         c.addView(sc, lp(-1, -2, 10));
+
+        c.addView(section("Updates"), lp(-2, -2, 28));
+        LinearLayout uc = card(m.containerLow, 28, 18);
+        uc.addView(m.body("Installed version: " + Diagnostics.version(this)));
+        uc.addView(m.body("GsiBoot checks the GitHub releases page and never downloads or installs an APK by itself."),
+                lp(-1, -2, 8));
+        Widgets.Flow uh = new Widgets.Flow(this, m.dp(8));
+        uh.addView(btn("Check for updates", Widgets.TONAL, null, v -> task("update check", this::checkForUpdates)),
+                new ViewGroupLP(m.dp(46)));
+        uh.addView(btn("Releases", Widgets.TEXT, null, v -> openUrl(Update.releasesUrl())), new ViewGroupLP(m.dp(46)));
+        uh.addView(btn("Setup guide", Widgets.TEXT, null, v -> showOnboarding(0)), new ViewGroupLP(m.dp(46)));
+        uc.addView(uh, lp(-1, -2, 14));
+        c.addView(uc, lp(-1, -2, 10));
 
         refreshSettingsUi();
         return c;
@@ -850,12 +1057,13 @@ public class MainActivity extends Activity {
     }
 
     private void showShizukuHelp() {
-        dialog("Shizuku setup", "1. Install Shizuku from the official site.\n\n"
+        dialog("Shizuku (optional)", "Shizuku is optional tooling and does not grant root or boot a guest. "
+                + "GsiBoot still needs Magisk/KernelSU/APatch or its LSPrivilege temporary root.\n\n"
+                + "1. Install Shizuku from the official site.\n\n"
                 + "2. Enable Developer options → Wireless debugging.\n\n"
                 + "3. Open Shizuku and choose \"Start via Wireless debugging\", or connect USB and run:\n"
                 + "adb shell sh /storage/emulated/0/Android/data/moe.shizuku.privileged.api/start.sh\n\n"
-                + "4. Grant Shizuku to the apps that ask for it.\n\n"
-                + "GsiBoot still needs KernelSU/APatch or its LSPrivilege temporary root to mount a guest.",
+                + "4. Grant Shizuku to apps that ask for it.",
                 null, "Open site", () -> openUrl("https://shizuku.rikka.app/"), "Close");
     }
 
@@ -1219,10 +1427,164 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ tasks, log, settings
 
     private void log(String s) {
+        synchronized (history) {
+            history.append(s).append('\n');
+            if (history.length() > 600_000) history.delete(0, history.length() - 400_000);
+        }
         runOnUiThread(() -> {
+            if (logView == null) return;
             logView.append(s + "\n");
-            logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
+            if (logScroll != null) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         });
+    }
+
+    private void flushLog() {
+        if (logFile == null) return;
+        try (FileOutputStream out = new FileOutputStream(logFile, false)) {
+            synchronized (history) {
+                out.write(history.toString().getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void shareLog() {
+        task("share log", () -> {
+            String text = Diagnostics.shareText(this, history.toString());
+            runOnUiThread(() -> {
+                Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain");
+                send.putExtra(Intent.EXTRA_SUBJECT, "GsiBoot diagnostics");
+                send.putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(send, "Share GsiBoot log"));
+            });
+        });
+    }
+
+    private void exportDiagnostics() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_TITLE, "gsiboot-diagnostics.zip");
+        startActivityForResult(i, PICK_DIAGNOSTICS);
+    }
+
+    private void exportDiagnostics(Uri uri) throws Exception {
+        try (OutputStream out = getContentResolver().openOutputStream(uri, "w")) {
+            if (out == null) throw new IOException("cannot open the destination");
+            Diagnostics.writeZip(this, out, history.toString());
+        }
+    }
+
+    private void doPrebootCheck() {
+        if (busy) { toast("Wait for the current task"); return; }
+        task("preflight", () -> {
+            List<Preboot.Check> checks = Preboot.run(this);
+            runOnUiThread(() -> showPreboot(checks));
+        });
+    }
+
+    private void showPreboot(List<Preboot.Check> checks) {
+        LinearLayout box = vertical();
+        boolean blocked = false;
+        for (Preboot.Check check : checks) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            TextView mark = m.text(check.ok ? "✓" : (check.fatal ? "✕" : "!"), 18,
+                    check.ok ? m.primary : m.error, 800);
+            mark.setGravity(Gravity.CENTER);
+            mark.setMinWidth(m.dp(28));
+            row.addView(mark);
+            LinearLayout col = vertical();
+            col.addView(m.text(check.name, 15, m.onSurface, 650));
+            col.addView(m.body(check.detail), lp(-1, -2, 2));
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            box.addView(row, lp(-1, -2, 10));
+            if (!check.ok && check.fatal) blocked = true;
+        }
+        box.addView(m.body(blocked
+                ? "Fatal items must be fixed before the guest can start. You can still try if you know the image is fine."
+                : "The guest stops the current Android UI. Holding power always reboots the phone; nothing is flashed."),
+                lp(-1, -2, 14));
+        dialog(blocked ? "Checks need attention" : "Ready to boot", null, box,
+                blocked ? "Boot anyway" : "Boot guest",
+                () -> task("boot", this::doBoot), "Cancel");
+    }
+
+    private void verifyImage(String name) throws Exception {
+        if (name == null || name.isEmpty()) { log("no image selected"); return; }
+        String path = S + "/images/" + name + ".raw";
+        if (!Root.run("[ -f '" + path + "' ] && echo yes").contains("yes")) {
+            log("image not found: " + name);
+            return;
+        }
+        String fs = ImageMeta.fs(this, name);
+        if (fs.isEmpty()) fs = ImageMeta.detect(path);
+        if (fs.isEmpty()) {
+            log("could not identify the filesystem of " + name);
+            return;
+        }
+        log(name + ": " + fs.toUpperCase(java.util.Locale.US));
+        if ("ext4".equals(fs)) {
+            if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable"); return; }
+            log(Root.run("if command -v e2fsck >/dev/null 2>&1; then e2fsck -fn '" + path + "' 2>&1; "
+                    + "elif command -v fsck.ext4 >/dev/null 2>&1; then fsck.ext4 -fn '" + path + "' 2>&1; "
+                    + "else " + busyboxCmd() + " e2fsck -fn '" + path + "' 2>&1; fi | tail -n 12"));
+        } else {
+            String out = Root.run("command -v fsck.erofs >/dev/null 2>&1 && "
+                    + "fsck.erofs -n '" + path + "' 2>&1 | tail -n 12 || echo 'fsck.erofs is not available on this ROM'");
+            log(out);
+        }
+        String sizeText = Root.run("stat -c %s '" + path + "' 2>/dev/null").trim();
+        long size = 0;
+        try { size = Long.parseLong(sizeText); } catch (Exception ignored) {}
+        ImageMeta.store(this, name, fs, size, false);
+        log("metadata updated");
+        runOnUiThread(this::refresh);
+    }
+
+    private void checkForUpdates() throws Exception {
+        String message = Update.check(this);
+        log(message);
+        runOnUiThread(() -> dialog("Updates", message, null, "Releases",
+                () -> openUrl(Update.releasesUrl()), "Close"));
+    }
+
+    private void maybeOnboard() {
+        if (!prefs.getBoolean("onboarded", false)) showOnboarding(0);
+    }
+
+    /** Small first-run guide; each step points at the page that does the work. */
+    private void showOnboarding(int step) {
+        if (step == 0) prefs.edit().putBoolean("onboarded", true).apply();
+        final String[][] steps = {
+            {"Welcome to GsiBoot", "Run a GSI beside your installed Android without flashing anything. "
+                + "GsiBoot uses a real system image, a private userdata file, and returns to the host when you are done."},
+            {"1. Root", "Choose a root method in Settings. Automatic uses the bundled LSPrivilege temporary root when "
+                + "your kernel is supported, then falls back to su. Magisk, KernelSU and APatch all work through su."},
+            {"2. BusyBox", "Download the static BusyBox in Settings. It supplies losetup, nsenter, mke2fs and other "
+                + "applets the guest scripts need when no root manager provides one."},
+            {"3. System image", "Pick a GSI in the Catalog or upload an .img, .xz, .gz, .zip, .tar or .7z file in Library. "
+                + "GsiBoot extracts the image and expands sparse images automatically."},
+            {"4. Userdata", "Create a private userdata partition in Library. The guest keeps its apps and accounts there; "
+                + "your phone's real data is never touched."},
+            {"5. Boot", "Open Boot and tap Boot guest. A pre-boot checklist verifies root, the image, userdata, BusyBox, "
+                + "storage and battery first. Nothing is flashed, and a reboot always restores the host."}
+        };
+        if (step >= steps.length) {
+            prefs.edit().putBoolean("onboarded", true).apply();
+            return;
+        }
+        final int next = step + 1;
+        String ok = step == steps.length - 1 ? "Finish" : "Next";
+        dialog("Setup " + (step + 1) + " of " + steps.length, steps[step][1], null, ok, () -> {
+            if (step == 1 || step == 2) showPage(4, true);
+            else if (step == 3) showPage(2, true);
+            else if (step == 4) showPage(1, true);
+            else if (step == 5) showPage(0, true);
+            if (next >= steps.length) prefs.edit().putBoolean("onboarded", true).apply();
+            else showOnboarding(next);
+        }, "Skip");
+        if (step == steps.length - 1) prefs.edit().putBoolean("onboarded", true).apply();
     }
 
     /** Runs on a worker thread; only one at a time. */
@@ -1265,6 +1627,8 @@ public class MainActivity extends Activity {
 
     @Override protected void onPause() {
         saveSettings();
+        if (page >= 0 && page < scrolls.length && scrolls[page] != null) scrollPos[page] = scrolls[page].getScrollY();
+        flushLog();
         super.onPause();
     }
 
@@ -1284,6 +1648,8 @@ public class MainActivity extends Activity {
         final String fixSel = selectedFixes();
         new Thread(() -> {
             boolean root = Root.available();
+            final boolean fellBack = Root.consumeFallback();
+            final String backend = root ? Root.shortBackend() : "none";
             final boolean tempRoot = root && Root.usingTemp() && Root.tempRootAlive();
             final boolean tempSupported = TempRoot.hasProfile(this);
             final boolean bb = root && Busybox.available();
@@ -1306,15 +1672,22 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 imagePick.set(imgs, prefs.getString("image", ""));
                 udPick.set(uds, prefs.getString("udata", ""));
+                if (imageInfo != null) {
+                    String detail = ImageMeta.describe(this, fsi, fsys);
+                    imageInfo.setText(fsi.isEmpty() ? "No image selected."
+                            : (detail.isEmpty() || detail.equals("size none")
+                                ? "Metadata not recorded yet. Tap Verify." : detail));
+                }
                 busyboxReady = bb;
                 busyboxStaged = bbStaged;
+                if (fellBack) log("the temporary-root socket stopped answering; using su");
                 refreshSettingsUi();
-                showStatus(froot, tempRoot, tempSupported, running, fse, fsi, fsys, fsu, fud, nOn, fov);
+                showStatus(froot, backend, tempRoot, tempSupported, running, fse, fsi, fsys, fsu, fud, nOn, fov);
             });
         }).start();
     }
 
-    private void showStatus(boolean root, boolean tempRoot, boolean tempSupported, boolean running,
+    private void showStatus(boolean root, String backend, boolean tempRoot, boolean tempSupported, boolean running,
                             String se, String img, String imgSize,
                             String ud, String udSize, int fixOn, String overlays) {
         int bg, fg, dummy;
@@ -1346,7 +1719,7 @@ public class MainActivity extends Activity {
         heroChip.setText(chipT);
         heroTitle.setText(title);
         heroSub.setText(sub);
-        stats.get("root").setText(root ? (tempRoot ? "OK (temporary)" : "OK") : "Not available");
+        stats.get("root").setText(root ? (tempRoot ? "OK (temporary)" : "OK · " + backend) : "Not available");
         stats.get("selinux").setText(se);
         stats.get("image").setText(img.isEmpty() ? "none" : img + " · " + imgSize);
         stats.get("udata").setText(ud.isEmpty() ? "none" : ud + " · " + udSize);
@@ -1406,6 +1779,11 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 toast("Source import failed: " + e.getMessage());
             }
+        } else if (req == PICK_DIAGNOSTICS) {
+            task("diagnostics", () -> {
+                exportDiagnostics(uri);
+                runOnUiThread(() -> toast("Diagnostics exported"));
+            });
         }
     }
 
@@ -1424,6 +1802,7 @@ public class MainActivity extends Activity {
         Root.run("[ -e " + S + "/" + dir + "/" + to + ext + " ] || mv " + S + "/" + dir + "/" + from + ext
             + " " + S + "/" + dir + "/" + to + ext);
         if (from.equals(prefs.getString(pref, ""))) prefs.edit().putString(pref, to).apply();
+        if ("images".equals(dir)) ImageMeta.rename(this, from, to);
         log("renamed " + from + " -> " + to);
     }
 
@@ -1431,6 +1810,7 @@ public class MainActivity extends Activity {
         if (name.isEmpty()) return;
         if (!Root.run("pidof zygote_exec").isEmpty()) { log("the guest is running: use RETURN TO HOST first"); return; }
         Root.run("rm -f " + S + "/" + dir + "/" + name + ext);
+        if ("images".equals(dir)) ImageMeta.remove(this, name);
         log("deleted " + name);
     }
 
@@ -1452,53 +1832,106 @@ public class MainActivity extends Activity {
 
     private void doSetup() throws Exception {
         if (!Root.available()) {
-            log("No root shell. Tap Get temporary root, or grant superuser to GsiBoot in KernelSU, then retry.");
+            log("No root shell. Tap Get temporary root, or grant superuser to GsiBoot in your root manager, then retry.");
+            setRootTest("No root shell available.");
             return;
         }
-        log("root OK: " + Root.run("id"));
-        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable"); return; }
+        String id = Root.run("id").trim();
+        String backend = Root.backend();
+        String se = Root.run("getenforce").trim();
+        String socket = Root.tempRootAlive() ? "alive" : "not running";
+        log("root backend: " + backend);
+        log("root id: " + id);
+        log("SELinux: " + se);
+        log("temporary-root socket: " + socket);
+        setRootTest(backend + " · " + se + " · socket " + socket);
+        if (!Busybox.ensure(this, this::log)) {
+            log("BusyBox unavailable");
+            setRootTest(backend + " · BusyBox missing");
+            return;
+        }
         log("busybox: " + Root.run("test -x " + Busybox.STAGE_PATH + " && echo present || echo MISSING"));
         log("mke2fs: " + Root.run(busyboxCmd() + " --list | grep -qx mke2fs && echo present || echo MISSING"));
         Root.installScripts(this, this::log);
         log("setup done");
+        setRootTest(backend + " · ready · " + se);
     }
 
-    /** Streams the picked file into system.raw, unwrapping archives and sparse images. */
+    private void setRootTest(String text) {
+        runOnUiThread(() -> { if (rootTestStatus != null) rootTestStatus.setText(text); });
+    }
+
+    /** Streams the picked file into system.raw, unwrapping archives and sparse images (including 7z). */
     private void importSystem(Uri uri, String imgName) throws Exception {
         String name = displayName(uri);
         log("importing " + name + " (this takes a few minutes)");
-        InputStream in = ImageStream.open(
-                new BufferedInputStream(getContentResolver().openInputStream(uri), 1 << 20), this::log);
-        boolean sparse = ImageStream.isSparse(ImageStream.peek(in, 8));
-        Root.run("mkdir -p " + S + "/images");
-        Root.run("rm -f " + S + "/images/" + imgName + ".part");
-        Process p = Root.open("cat > " + S + "/images/" + imgName + ".part");
-        ExtProbe out = new ExtProbe(p.getOutputStream());
-        final long[] last = {0};
-        if (sparse) {
-            log("sparse image, expanding");
-            SparseImage.expand(in, out, (d, t) -> {
-                if (d - last[0] > (256L << 20)) { last[0] = d; log(String.format("  %d / %d MB", d >> 20, t >> 20)); }
-            });
-        } else {
-            byte[] buf = new byte[1 << 20];
-            long n = 0; int r;
-            while ((r = in.read(buf)) > 0) {
-                out.write(buf, 0, r);
-                n += r;
-                if (n - last[0] > (256L << 20)) { last[0] = n; log("  " + (n >> 20) + " MB"); }
+        InputStream raw = new BufferedInputStream(getContentResolver().openInputStream(uri), 1 << 20);
+        if (raw == null) throw new IOException("cannot open the selected file");
+        try {
+            byte[] magic = ImageStream.peek(raw, 16);
+            if (ImageStream.isSevenZip(magic)) {
+                File tmp = new File(getCacheDir(),
+                        "upload-" + Names.clean(imgName) + "-" + System.currentTimeMillis() + ".7z");
+                log("saving 7z archive temporarily…");
+                try (OutputStream out = new FileOutputStream(tmp)) {
+                    byte[] buf = new byte[1 << 20];
+                    long done = 0, next = 256L << 20;
+                    int n;
+                    while ((n = raw.read(buf)) > 0) {
+                        out.write(buf, 0, n);
+                        done += n;
+                        if (done >= next) { next = done + (256L << 20); log("  " + Names.humanBytes(done)); }
+                    }
+                }
+                try {
+                    GsiDownload.extractSevenZip(this, tmp, imgName, this::log);
+                } finally {
+                    if (!tmp.delete()) log("could not delete " + tmp);
+                }
+                prefs.edit().putString("image", imgName).apply();
+                log("system image '" + imgName + "' saved and selected");
+                return;
             }
-        }
-        out.close();
-        in.close();
-        p.waitFor();
-        if (!out.isImage()) {
+
+            InputStream in = ImageStream.open(raw, this::log);
+            boolean sparse = ImageStream.isSparse(ImageStream.peek(in, 8));
+            Root.run("mkdir -p " + S + "/images");
             Root.run("rm -f " + S + "/images/" + imgName + ".part");
-            throw new IOException("not an ext4 or EROFS filesystem image. GSIs ship system.img as ext4 or EROFS (possibly sparse).");
+            Process p = Root.open("cat > " + S + "/images/" + imgName + ".part");
+            ExtProbe out = new ExtProbe(p.getOutputStream());
+            final long[] last = {0};
+            if (sparse) {
+                log("sparse image, expanding");
+                SparseImage.expand(in, out, (d, t) -> {
+                    if (d - last[0] > (256L << 20)) {
+                        last[0] = d;
+                        log(String.format("  %d / %d MB", d >> 20, t >> 20));
+                    }
+                });
+            } else {
+                byte[] buf = new byte[1 << 20];
+                long n = 0;
+                int r;
+                while ((r = in.read(buf)) > 0) {
+                    out.write(buf, 0, r);
+                    n += r;
+                    if (n - last[0] > (256L << 20)) { last[0] = n; log("  " + (n >> 20) + " MB"); }
+                }
+            }
+            out.close();
+            in.close();
+            p.waitFor();
+            if (!out.isImage()) {
+                Root.run("rm -f " + S + "/images/" + imgName + ".part");
+                throw new IOException("not an ext4 or EROFS filesystem image. GSIs ship system.img as ext4 or EROFS (possibly sparse).");
+            }
+            Root.run("mv -f " + S + "/images/" + imgName + ".part " + S + "/images/" + imgName + ".raw; rm -rf " + S + "/apex_cache");
+            ImageMeta.store(this, imgName, out.fs(), out.count(), false);
+            prefs.edit().putString("image", imgName).apply();
+            log("system image '" + imgName + "' saved and selected");
+        } finally {
+            try { raw.close(); } catch (IOException ignored) {}
         }
-        Root.run("mv -f " + S + "/images/" + imgName + ".part " + S + "/images/" + imgName + ".raw; rm -rf " + S + "/apex_cache");
-        prefs.edit().putString("image", imgName).apply();
-        log("system image '" + imgName + "' saved and selected");
     }
 
     private void addOverlay(Uri uri, String target) throws Exception {
@@ -1560,6 +1993,7 @@ public class MainActivity extends Activity {
         Root.installScripts(this, s -> {});
         writeConfig();
         log("launching; the screen will go black and the guest takes over");
+        flushLog();
         Root.run("nohup /system/bin/sh " + S + "/gsi_switch.sh > " + S + "/switch.log 2>&1 < /dev/null &");
         Thread.sleep(4000);
         log(Root.run("tail -n 20 " + S + "/switch.log"));
@@ -1577,14 +2011,16 @@ public class MainActivity extends Activity {
      * or EROFS (0xE0F5E1E2 at offset 1024, stored little-endian as E2 E1 F5 E0).
      */
     private static final class ExtProbe extends FilterOutputStream {
-        private long pos;
+        private long pos, count;
         private int b0 = -1, b1 = -1;
         private final int[] erofs = {-1, -1, -1, -1};
         ExtProbe(OutputStream o) { super(o); }
+        long count() { return count; }
         boolean isExt() { return b0 == 0x53 && b1 == 0xEF; }
         boolean isErofs() {
             return erofs[0] == 0xE2 && erofs[1] == 0xE1 && erofs[2] == 0xF5 && erofs[3] == 0xE0;
         }
+        String fs() { return isErofs() ? "erofs" : (isExt() ? "ext4" : ""); }
         boolean isImage() { return isExt() || isErofs(); }
         @Override public void write(int b) throws IOException { out.write(b); track(b); }
         @Override public void write(byte[] b, int off, int len) throws IOException {
@@ -1598,12 +2034,14 @@ public class MainActivity extends Activity {
                 }
             }
             pos += len;
+            count += len;
         }
         private void track(int b) {
             if (pos == 1080) b0 = b & 0xff;
             else if (pos == 1081) b1 = b & 0xff;
             else if (pos >= 1024 && pos <= 1027) erofs[(int) (pos - 1024)] = b & 0xff;
             pos++;
+            count++;
         }
     }
 }

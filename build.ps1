@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $sdk  = if ($env:ANDROID_HOME) { $env:ANDROID_HOME } else { "$env:LOCALAPPDATA\Android\Sdk" }
 $bt   = Get-ChildItem "$sdk\build-tools" | Sort-Object Name -Descending | Select-Object -First 1
+if ([int]($bt.Name.Split('.')[0]) -lt 35) { throw "Build Tools 35 or newer is required (found $($bt.Name))." }
 $jar  = Get-ChildItem "$sdk\platforms" | Sort-Object Name -Descending | Select-Object -First 1
 $android = "$($jar.FullName)\android.jar"
 $out  = "$root\build"
@@ -122,16 +123,21 @@ if (Test-Path "$out\lib\arm64-v8a\liblsprivilege.so") {
 & "$($bt.FullName)\zipalign.exe" -f -p 4 "$out\base.apk" "$out\aligned.apk"
 if ($LASTEXITCODE) { throw "zipalign failed" }
 
-$ks = "$root\debug.keystore"
+$ks = if ($env:GSIBOOT_KEYSTORE) { $env:GSIBOOT_KEYSTORE } else { "$root\debug.keystore" }
+$ksPass = if ($env:GSIBOOT_KEYSTORE_PASS) { $env:GSIBOOT_KEYSTORE_PASS } else { "android" }
+$keyAlias = if ($env:GSIBOOT_KEY_ALIAS) { $env:GSIBOOT_KEY_ALIAS } else { "gsiboot" }
 if (-not (Test-Path $ks)) {
     # keytool writes progress to stderr, which would trip $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    & keytool -genkeypair -keystore $ks -storepass android -alias gsiboot -keypass android `
-        -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GsiBoot" 2>&1 | Out-Null
+    & keytool -genkeypair -keystore $ks -storetype PKCS12 -storepass $ksPass -alias $keyAlias `
+        -keypass $ksPass -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GsiBoot" 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Path $ks)) { throw "keytool failed" }
 }
-& "$($bt.FullName)\apksigner.bat" sign --ks $ks --ks-pass pass:android --ks-key-alias gsiboot `
-    --key-pass pass:android --out "$root\GsiBoot.apk" "$out\aligned.apk"
+& "$($bt.FullName)\apksigner.bat" sign --ks $ks --ks-pass "pass:$ksPass" --ks-key-alias $keyAlias `
+    --key-pass "pass:$ksPass" --out "$root\GsiBoot.apk" "$out\aligned.apk"
 if ($LASTEXITCODE) { throw "apksigner failed" }
+$hash = (Get-FileHash "$root\GsiBoot.apk" -Algorithm SHA256).Hash.ToLower()
+Set-Content "$root\GsiBoot.apk.sha256" $hash
 Write-Host "Built $root\GsiBoot.apk"
+Write-Host "SHA-256: $hash"

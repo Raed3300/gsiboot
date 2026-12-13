@@ -33,6 +33,9 @@ jobs:
           echo "ANDROID_JAR=$ANDROID_HOME/platforms/android-34/android.jar" >> "$GITHUB_ENV"
           echo "CC=$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang" >> "$GITHUB_ENV"
 
+      - name: Desktop tests
+        run: ./test.sh
+
       - name: Build native helpers
         run: |
           set -euo pipefail
@@ -112,19 +115,28 @@ jobs:
       - name: Sign APK
         run: |
           set -euo pipefail
-          keytool -genkeypair -keystore debug.keystore -storepass android \
-            -alias gsiboot -keypass android -keyalg RSA -keysize 2048 \
-            -validity 10000 -dname "CN=GsiBoot"
-          "$BT/apksigner" sign --ks debug.keystore --ks-pass pass:android \
+          # debug.keystore is checked in and is the key that signed 0.5, so
+          # releases keep installing over previous builds.
+          KS=debug.keystore
+          if [ ! -f "$KS" ]; then
+            keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass android \
+              -alias gsiboot -keypass android -keyalg RSA -keysize 2048 \
+              -validity 10000 -dname "CN=GsiBoot"
+          fi
+          "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android \
             --ks-key-alias gsiboot --key-pass pass:android \
             --out GsiBoot.apk build/aligned.apk
           "$BT/apksigner" verify --verbose GsiBoot.apk
+          sha256sum GsiBoot.apk | awk '{print $1}' > GsiBoot.apk.sha256
+          echo "SHA-256: $(cat GsiBoot.apk.sha256)"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: GsiBoot-apk
-          path: GsiBoot.apk
+          path: |
+            GsiBoot.apk
+            GsiBoot.apk.sha256
           if-no-files-found: error
 
       - name: Set short SHA
@@ -141,4 +153,6 @@ jobs:
           body: Automated prerelease build for commit ${{ github.sha }}
           prerelease: true
           generate_release_notes: true
-          files: GsiBoot.apk
+          files: |
+            GsiBoot.apk
+            GsiBoot.apk.sha256

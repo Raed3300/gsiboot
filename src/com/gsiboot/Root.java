@@ -36,12 +36,13 @@ final class Root {
     static final String[] METHOD_VALUES = {METHOD_AUTO, METHOD_SU, METHOD_TEMP};
     static final String[] METHOD_LABELS = {
         "Automatic (temporary root, then su)",
-        "KernelSU / APatch (su)",
+        "Root manager (su): Magisk, KernelSU, APatch",
         "LSPrivilege temporary root"
     };
 
     private static String socketPath;
     private static String method = METHOD_AUTO;
+    private static volatile boolean fellBack;
 
     private Root() {}
 
@@ -81,6 +82,7 @@ final class Root {
                 return socketExec(cmd);
             } catch (IOException ignored) {
                 // Stale socket or daemon shutting down: fall through to su.
+                if (!METHOD_TEMP.equals(method)) fellBack = true;
             }
         }
         if (!METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
@@ -102,6 +104,34 @@ final class Root {
 
     static boolean available() {
         return run("id").contains("uid=0");
+    }
+
+    /** True once after a live temporary-root socket stops answering and su takes over. */
+    static boolean consumeFallback() {
+        boolean value = fellBack;
+        fellBack = false;
+        return value;
+    }
+
+    /** Human-readable root backend for Settings and diagnostics. */
+    static String backend() {
+        if (tempRootAlive()) return "LSPrivilege temporary root";
+        if (!available()) return "none";
+        String probe = run("if [ -d /data/adb/ksu ] || command -v ksud >/dev/null 2>&1; then echo KernelSU; "
+                + "elif [ -d /data/adb/ap ] || command -v apd >/dev/null 2>&1; then echo APatch; "
+                + "elif command -v magisk >/dev/null 2>&1 || [ -d /data/adb/magisk ]; then echo Magisk; "
+                + "elif command -v su >/dev/null 2>&1; then echo su; else echo none; fi").trim();
+        return probe.isEmpty() ? "su" : probe;
+    }
+
+    /** Short label for the status hero; keeps long manager names readable. */
+    static String shortBackend() {
+        String b = backend();
+        if (b.contains("temporary")) return "temporary root";
+        if (b.contains("KernelSU")) return "KernelSU";
+        if (b.contains("APatch")) return "APatch";
+        if (b.contains("Magisk")) return "Magisk";
+        return b;
     }
 
     /** True when the temporary-root daemon itself answers (never falls back to su). */

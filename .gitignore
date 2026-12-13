@@ -1,7 +1,7 @@
 /build/
-/debug.keystore
 /GsiBoot.apk
 /GsiBoot.apk.idsig
+/GsiBoot.apk.sha256
 /assets/apexfake
 /assets/apexinfo
 /assets/bpfpin

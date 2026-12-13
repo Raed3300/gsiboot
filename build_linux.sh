@@ -18,6 +18,16 @@ if [ -z "$BT" ] || [ -z "$ANDROID_JAR" ]; then
     exit 1
 fi
 
+BT_NAME="$(basename "$BT")"
+BT_MAJOR="${BT_NAME%%.*}"
+case "$BT_MAJOR" in
+    ''|*[!0-9]*) echo "Could not parse build-tools version '$BT_NAME'." >&2; exit 1 ;;
+esac
+if [ "$BT_MAJOR" -lt 35 ]; then
+    echo "Android build-tools 35 or newer is required (found $BT_NAME)." >&2
+    exit 1
+fi
+
 OUT="$ROOT/build"
 rm -rf "$OUT"
 mkdir -p "$OUT/classes" "$OUT/dex"
@@ -103,10 +113,19 @@ fi
 
 "$ZIPALIGN" -f -p 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
-KS="$ROOT/debug.keystore"
+KS="${GSIBOOT_KEYSTORE:-$ROOT/debug.keystore}"
+KS_PASS="${GSIBOOT_KEYSTORE_PASS:-android}"
+KEY_ALIAS="${GSIBOOT_KEY_ALIAS:-gsiboot}"
 if [ ! -f "$KS" ]; then
-    keytool -genkeypair -keystore "$KS" -storepass android -alias gsiboot -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GsiBoot" >/dev/null 2>&1
+    keytool -genkeypair -keystore "$KS" -storetype PKCS12 -storepass "$KS_PASS" \
+        -alias "$KEY_ALIAS" -keypass "$KS_PASS" -keyalg RSA -keysize 2048 \
+        -validity 10000 -dname "CN=GsiBoot" >/dev/null 2>&1
 fi
 
-"$APKSIGNER" sign --ks "$KS" --ks-pass pass:android --ks-key-alias gsiboot --key-pass pass:android --out "$ROOT/GsiBoot.apk" "$OUT/aligned.apk"
+"$APKSIGNER" sign --ks "$KS" --ks-pass "pass:$KS_PASS" --ks-key-alias "$KEY_ALIAS" \
+    --key-pass "pass:$KS_PASS" --out "$ROOT/GsiBoot.apk" "$OUT/aligned.apk"
+"$APKSIGNER" verify --verbose "$ROOT/GsiBoot.apk"
+if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$ROOT/GsiBoot.apk" | awk '{print $1}' > "$ROOT/GsiBoot.apk.sha256"
+fi
 echo "Built $ROOT/GsiBoot.apk"
