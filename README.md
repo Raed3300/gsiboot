@@ -25,6 +25,8 @@ GsiBoot by Kotlin boots an Android Generic System Image (GSI) as a userspace gue
 
 Running it requires an ARM64 Android device, Magisk/KernelSU/APatch/`su` **or** the built-in temporary root, and a GSI image (download one in the Catalog or provide your own).
 
+Install via Obtainium: https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/Raed3300/gsiboot
+
 ## Highlights
 
 - **Nothing is flashed** — the guest is assembled from loop devices and temporary mounts, and a reboot always returns to the host.
