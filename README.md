@@ -143,3 +143,7 @@ downloaded at runtime from
 This repository is a continuation of **GsiBoot by Kotlin**. The original
 project, credits and Discord community remain with its author; this continuation
 keeps the existing credit lines and documents its changes.
+
+## Feedback
+
+I need testers and feedback for app
