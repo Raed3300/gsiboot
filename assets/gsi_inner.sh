@@ -722,6 +722,16 @@ if ov_on guest_magisk && [ -x /data/guest_magisk.sh ]; then
     echo "[inner] guest_magisk: $(tail -n 3 /data/guest_magisk.log 2>/dev/null | tr '
 ' ' ')"
 fi
+# The guest has no init to start a root service. Start GsiBoot's own daemon here, after
+# every mount is in place and just before the zygote, so the guest app and any app the user
+# grants can use su and return to the host. In enforcing mode this is also where SELinux
+# is raised again, after the daemon has taken the kernel domain.
+if [ -x /data/local/tmp/guest_rootd.sh ]; then
+    /system/bin/sh /data/local/tmp/guest_rootd.sh
+    tail -n 4 /data/local/tmp/gsiboot-rootd.log 2>/dev/null
+else
+    echo "[inner] guest_rootd.sh missing; guest root disabled"
+fi
 echo "[inner] env file: $(wc -l < /data/zygote_env 2>/dev/null) lines; starting zygote (supervised)"
 # Supervised, not exec'd: the guest's zygote is SIGKILLed about 90 s into every session
 # (zygote_exec reports "killed by signal 9"; nothing in userspace logs who did it). Without

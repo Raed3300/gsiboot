@@ -26,6 +26,8 @@ public final class DesktopTests {
         zipAndGzip();
         tar();
         version();
+        profiles();
+        storage();
         System.out.println(checks + " checks, " + failures + " failures");
         if (failures > 0) System.exit(1);
     }
@@ -92,6 +94,34 @@ public final class DesktopTests {
         check(!Update.newer("0.5", "0.6"), "older 0.5 < 0.6");
         check(!Update.newer("0.6.0", "0.6"), "equal versions");
         check(Update.newer("0.10", "0.9"), "numeric version compare");
+    }
+
+    private static void profiles() {
+        BootProfiles.Profile p = new BootProfiles.Profile();
+        p.name = "Pixel";
+        p.image = "pixel.raw";
+        p.udata = "pixel.img";
+        p.fixes = "a,b";
+        p.permissive = false;
+        BootProfiles.Profile copy = p.copy();
+        check("Pixel".equals(copy.name) && "pixel.raw".equals(copy.image), "profile copy keeps values");
+        check(p.summary().contains("pixel.raw") && p.summary().contains("2 fixes")
+                && p.summary().contains("enforcing"), "profile summary describes the whole setup");
+        BootProfiles.Profile plain = new BootProfiles.Profile();
+        check(plain.summary().contains("no image") && plain.summary().contains("permissive"),
+                "empty profile summary has defaults");
+        check(Root.METHOD_AUTO.equals(plain.rootMethod), "profile defaults to automatic root");
+    }
+
+    private static void storage() {
+        java.util.List<Storage.Item> items = Storage.parse("system|1048576|1700000000\n"
+                + "broken\n\nuserdata|2097152|0\n");
+        check(items.size() == 2, "storage parser skips malformed lines");
+        check("system".equals(items.get(0).name) && items.get(0).size == 1048576L,
+                "storage parser reads names and sizes");
+        check(items.get(1).modified == 0L, "storage parser keeps missing timestamps");
+        check(Storage.parse(null).isEmpty() && Storage.parse("").isEmpty(),
+                "storage parser tolerates empty output");
     }
 
     private static byte[] extract(File file) throws Exception {

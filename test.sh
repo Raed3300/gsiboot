@@ -21,6 +21,7 @@ javac --release 8 -cp "$ANDROID_JAR:$ROOT/libs/*" -d "$OUT" \
     "$ROOT/src/com/gsiboot/Names.java" \
     "$ROOT/src/com/gsiboot/ImageStream.java" \
     "$ROOT/src/com/gsiboot/Root.java" \
+    "$ROOT/src/com/gsiboot/GuestMode.java" \
     "$ROOT/src/com/gsiboot/Update.java" \
     "$ROOT/src/com/gsiboot/Net.java" \
     "$ROOT/src/com/gsiboot/Diagnostics.java" \
@@ -28,6 +29,8 @@ javac --release 8 -cp "$ANDROID_JAR:$ROOT/libs/*" -d "$OUT" \
     "$ROOT/src/com/gsiboot/Busybox.java" \
     "$ROOT/src/com/gsiboot/FreeSpace.java" \
     "$ROOT/src/com/gsiboot/ImageMeta.java" \
-    "$ROOT/src/com/gsiboot/Sources.java"
+    "$ROOT/src/com/gsiboot/Sources.java" \
+    "$ROOT/src/com/gsiboot/BootProfiles.java" \
+    "$ROOT/src/com/gsiboot/Storage.java"
 
 java -cp "$OUT:$ANDROID_JAR:$ROOT/libs/*" com.gsiboot.DesktopTests

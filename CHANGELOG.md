@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7 — 2026-12-14
+
+### Boot profiles and storage
+
+- **Boot profiles** save the whole guest setup — system image, userdata, fixes, root method, media sharing, SELinux mode, timeout and partition size — as one named profile. Load, update or delete them from the Boot page. The configuration that boots is saved automatically as **Last boot**, and a profile is marked successful when the guest reaches its home screen.
+- **Storage manager** on the Library page shows free space, stored size, unfinished transfers, and every image, userdata partition and backup with its size and date. Images and userdata can be selected, backed up, restored or deleted in place.
+- Userdata backups are compressed `.tgz` archives inside the image store; **Import…** accepts one from the file picker. **Clean temp files** removes `.part` files and the app cache without touching finished images.
+
+### Guest app, root daemon and SELinux
+
+- The guest copy of GsiBoot now detects that it is running inside a guest and shows a three-page guest UI: **Guest**, **Root** and **Settings**, with a large **Return to host** button. Return enters the host mount namespace through `/proc/1/root` and runs the host's `gsi_return.sh`.
+- A guest-side `gsiboot-rootd` runs as root and starts before the guest zygote. It authenticates the GsiBoot app by its data-directory uid and additional apps through an allowlist stored at `/data/local/tmp/gsiboot-rootd.allow`; a small `su` client is installed at `/system/xbin/su` (unless the Magisk overlay provides one).
+- The **Root** tab lists installed guest apps (user or all), grants or revokes root per app, and shows the daemon log and a root test.
+- The daemon takes `u:r:kernel:s0` while SELinux is permissive. With the host **SELinux permissive** option off, SELinux is raised to enforcing after the daemon starts; the return path restores the host's recorded mode exactly.
+
+### Appearance
+
+- New **App theme** switch: **Material 3** (wallpaper colours, expressive shapes) or **MiuiX** (HyperOS blue accent, flatter cards, fixed rounded buttons, calmer motion). The choice is persisted and applies to the host and guest copy.
+
+### Build and tests
+
+- `gsiboot-rootd` and `gsisu` are built as standalone ARM64 executables. Desktop tests now cover boot-profile summaries and storage listing, for 32 checks.
+- Version code 9; still signed with the same project key so 0.7 installs over 0.6.
+
 ## 0.6 — 2026-12-13
 
 ### Downloads and catalog

@@ -169,9 +169,13 @@ if [ "$SELINUX_PERMISSIVE" = 1 ]; then
     setenforce 0 2>/dev/null
     log "SELinux set to permissive (was $(cat $STAGE/selinux_prev))"
 else
-    log "SELinux left as $(getenforce 2>/dev/null); the guest may hit denials"
+    # Enforcing is the *final* state, asked for by the host option. Prepare and mount in
+    # permissive so the guest can start at all; guest_rootd.sh gives rootd u:r:kernel:s0 and
+    # only then raises SELinux again.
+    setenforce 0 2>/dev/null
+    log "SELinux permissive while preparing; the guest enforces it after rootd starts (was $(cat $STAGE/selinux_prev))"
 fi
-[ "$(getenforce 2>/dev/null)" = Permissive ] || [ "$SELINUX_PERMISSIVE" != 1 ] || log "WARNING: setenforce 0 was refused"
+[ "$(getenforce 2>/dev/null)" = Permissive ] || log "WARNING: setenforce 0 was refused"
 
 set_prop ro.control_privapp_permissions log
 set_prop persist.sys.disable_rescue true
@@ -718,6 +722,10 @@ cp -f "$STAGE/apexinfo" "$DATA/apexinfo"
 chmod 755 "$DATA/gsi_inner.sh" "$DATA/zygote_exec" "$DATA/apexinfo"
 mkdir -p "$DATA/local/tmp"
 [ -f "$STAGE/gsiboot.apk" ] && cp -f "$STAGE/gsiboot.apk" "$DATA/local/tmp/gsiboot.apk" && chmod 644 "$DATA/local/tmp/gsiboot.apk"
+# The guest root daemon and its su client run from the guest's own /data/local/tmp.
+for f in gsiboot-rootd gsibu guest_rootd.sh; do
+    [ -f "$STAGE/$f" ] && cp -f "$STAGE/$f" "$DATA/local/tmp/$f" && chmod 755 "$DATA/local/tmp/$f"
+done
 
 # The guest's vold registers "vold" over the host vold in the shared servicemanager, and
 # the name is gone once the guest vold is killed: the host system_server then cannot
@@ -1018,8 +1026,14 @@ while true; do
         $N /system/bin/sh /data/local/tmp/guest_helpers.sh storage
         # Put this app inside the guest so it has a "Return to host" button.
         $N /system/bin/pm install -r -g /data/local/tmp/gsiboot.apk 2>/dev/null
+        # The guest copy notices it is a guest from this marker (see GuestMode.java).
+        $N /system/bin/sh -c "D=/data/user/0/com.gsiboot; if [ -d $D ]; then mkdir -p $D/files; : > $D/files/guest.marker; chown -R $(stat -c %u $D) $D/files 2>/dev/null; fi" 2>/dev/null
         $N /system/bin/sm mount "emulated;0" 2>/dev/null
         touch '"$STAGE"'/guest_up
+        # The boot profiles page marks this profile as last successful after the host
+        # sees this file (MainActivity.checkBootResult).
+        P=$(sed -n "s/^BOOT_PROFILE=//p" '"$STAGE"'/config.env 2>/dev/null | head -n 1)
+        [ -n "$P" ] && printf "%s\\n" "$P" > '"$STAGE"'/last_success_profile
         break
     fi
 done' </dev/null >$STAGE/ui_activator.log 2>&1 &

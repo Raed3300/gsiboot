@@ -49,6 +49,10 @@ if [ -n "$NDK" ]; then
         for tool in zygote_exec apexinfo renamesoname wdfeed; do
             "$CC" -static -O2 -o "$ROOT/assets/$tool" "$ROOT/native/$tool.c"
         done
+        # The guest has no GsiBoot app process to host the daemon: ship a standalone
+        # executable plus the tiny su client that talks to it.
+        "$CC" -static -O2 -pthread -o "$ROOT/assets/gsiboot-rootd" "$ROOT/native/rootd.c"
+        "$CC" -static -O2 -o "$ROOT/assets/gsisu" "$ROOT/native/gsisu.c"
 
         STUB_DIR="$OUT/stub"
         mkdir -p "$STUB_DIR"

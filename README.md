@@ -32,13 +32,17 @@ Install via Obtainium: https://apps.obtainium.imranr.dev/redirect?r=obtainium://
 - **Nothing is flashed** — the guest is assembled from loop devices and temporary mounts, and a reboot always returns to the host.
 - **Private guest userdata** — apps, accounts and settings live in a separate image file.
 - **ext4 and EROFS** — system images are accepted plain, Android sparse, or inside `.xz`, `.gz`, `.zip`, `.tar` and `.7z` containers.
-- **Custom patches** — enable only the fixes your GSI needs, save the selection as a profile, and export/import profiles as a file to share them.
+- **Boot profiles** — save the image, userdata, fixes, root method, SELinux mode and timeouts together, then switch an entire guest configuration in one tap.
+- **Guest app with return and root** — the guest copy of GsiBoot has a **Return to host** button, a **Root** tab that grants or revokes root per guest app, and a standalone root daemon.
+- **Storage manager** — see images, userdata partitions and backups with size and date; create compressed userdata backups, restore or delete them, and clean unfinished transfers.
+- **Custom patches** — enable only the fixes your GSI needs, save the selection as a patch profile, and export/import profiles as a file to share them.
 - **Automatic fallback** — if the guest does not come up in time, GsiBoot restores the host automatically.
 - **GSI catalog** — browse, search and download system images directly on the phone from the official gsi-sources list or your own `sources.json`, with mirrors, ETag caching and optional SHA-256 verification.
 - **Safe downloads** — free space is checked before starting, downloads resume with HTTP Range, run in a foreground service and can be cancelled. The library also verifies ext4 images with `e2fsck -fn`.
 - **Pre-boot checklist** — root, kernel profile, image, userdata, BusyBox, SELinux, storage and battery are checked before the screen goes black.
 - **Diagnostics** — copy or share the activity log, or export a zip with the log, kernel, root backend, image list and config.
 - **Two root modes** — use Magisk/KernelSU/APatch/`su`, or grant GsiBoot temporary root with the bundled LSPrivilege exploit. Choose the mode in Settings.
+- **Two looks** — choose **Material 3** or **MiuiX** in Settings. Material 3 follows wallpaper colours and expressive shapes; MiuiX uses the HyperOS blue accent and flatter cards.
 
 ## Demo
 
@@ -144,6 +148,39 @@ The **Settings** page lets you:
   it does not grant root and cannot boot the guest.
 - Check for updates against the GitHub releases page (the app never downloads or
   installs an APK by itself) and replay the first-run setup guide.
+- Pick **Material 3** or **MiuiX** as the app theme.
+- Turn **SELinux permissive** off to let the guest root daemon take
+  `u:r:kernel:s0` and then raise SELinux to enforcing; on restores the host's
+  original mode. Enforcing is opt-in: a guest without its own policy can lose
+  some services, so return to the host and turn permissive back on if it does
+  not boot.
+
+## Boot profiles and storage
+
+The **Boot** page saves the whole configuration as a named boot profile: system
+image, userdata, fixes, root method, media sharing, SELinux mode, boot timeout
+and partition size. **Last boot** is written automatically before every launch,
+and a profile is marked successful once the guest reaches its home screen.
+
+The **Library** page lists every image, userdata partition and backup with size
+and date. Select an entry to use it, create compressed userdata backups,
+restore or delete them, and use **Clean temp files** to remove `.part` files and
+the app cache.
+
+## Guest app
+
+The same APK is installed inside the guest. It detects the guest session and
+shows a three-page UI:
+
+- **Guest** — session state and a **Return to host** button.
+- **Root** — the guest root daemon, per-app grants, a root test and its log.
+- **Settings** — theme, version, diagnostics and another return button.
+
+The daemon starts before the guest zygote and listens on
+`/data/local/tmp/gsiboot-rootd.sock`. Grants live in
+`/data/local/tmp/gsiboot-rootd.allow`; a small `su` client is installed at
+`/system/xbin/su` unless the Magisk overlay is active. If the host option is off,
+SELinux is raised to enforcing after the daemon has taken `u:r:kernel:s0`.
 
 ## Build
 
@@ -155,7 +192,7 @@ The build looks for the SDK in `ANDROID_HOME`, falling back to the platform defa
 | macOS | `chmod +x build.sh && ./build.sh` | `~/Library/Android/sdk` |
 | Linux | `chmod +x build_linux.sh && ./build_linux.sh` | `~/Android/Sdk` |
 
-The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create `GsiBoot.apk` signed with the stable project key (`debug.keystore`, password `android`). This is the same key that signed 0.5, so 0.6 installs as an upgrade over an existing copy. The checked-in key is an identity, not a secret. Set `GSIBOOT_KEYSTORE`, `GSIBOOT_KEYSTORE_PASS` and `GSIBOOT_KEY_ALIAS` to sign with your own key. The build also writes `GsiBoot.apk.sha256` and refuses build-tools older than 35.
+The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create `GsiBoot.apk` signed with the stable project key (`debug.keystore`, password `android`). This is the same key that signed 0.5, so 0.7 installs as an upgrade over an existing copy. The checked-in key is an identity, not a secret. Set `GSIBOOT_KEYSTORE`, `GSIBOOT_KEYSTORE_PASS` and `GSIBOOT_KEY_ALIAS` to sign with your own key. The build also writes `GsiBoot.apk.sha256` and refuses build-tools older than 35.
 
 Run `./test.sh` for the desktop tests (names, archive extraction and magic detection).
 
@@ -191,6 +228,17 @@ downloaded at runtime from
   The report includes the kernel, root backend, SELinux, image list and storage.
 
 ## Changelog
+
+### 0.7
+
+- Named boot profiles (image, userdata, fixes, root method, SELinux mode,
+  timeouts) with automatic **Last boot** and success marking.
+- Storage manager with image/userdata/backup listing, compressed userdata
+  backups, restore/import/delete and temp cleanup.
+- Guest UI with **Return to host**, per-app root grants and a standalone guest
+  root daemon; SELinux can end the session enforcing with the daemon in
+  `u:r:kernel:s0`.
+- Material 3 / MiuiX theme switch.
 
 ### 0.6
 

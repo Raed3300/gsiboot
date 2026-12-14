@@ -5,6 +5,8 @@
 /assets/apexfake
 /assets/apexinfo
 /assets/bpfpin
+/assets/gsiboot-rootd
+/assets/gsisu
 /assets/libbinder_ndk_shim.so
 /assets/libgsiboot_compat.so
 /assets/netperm

@@ -43,6 +43,8 @@ pkill -9 -f "idmap2d >> /data/idmap2d.log" 2>/dev/null
 pkill -9 -f "cameraserver >> /data/cameraserver.log" 2>/dev/null
 pkill -9 -f /data/local/tmp/idmap.sh 2>/dev/null
 pkill -9 -f zygote_exec 2>/dev/null
+pkill -9 -x gsiboot-rootd 2>/dev/null
+rm -f "$DATA/local/tmp/gsiboot-rootd.sock" "$DATA/local/tmp/gsiboot-rootd.pid" 2>/dev/null
 pkill -9 -x dmabuf_dump 2>/dev/null   # the guest's stand-in apexservice (see gsi_inner.sh)
 pkill -9 -x system_server 2>/dev/null
 pkill -9 -x zygote64 2>/dev/null

@@ -9,6 +9,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.graphics.Color;
@@ -47,6 +49,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.gsiboot.Widgets.Icon;
@@ -55,15 +58,17 @@ import com.gsiboot.Widgets.MorphButton;
 
 public class MainActivity extends Activity {
     private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2, PICK_EXPORT = 3, PICK_IMPORT = 4,
-            PICK_SOURCES = 5, PICK_DIAGNOSTICS = 6;
+            PICK_SOURCES = 5, PICK_DIAGNOSTICS = 6, PICK_BACKUP_IMPORT = 7;
     private static final String S = Root.STAGE;
     private static final int PAGES = 5;
+    private static final int GUEST_PAGES = 3;
 
     private M3 m;
     private final ScrollView[] scrolls = new ScrollView[PAGES];
     private final int[] scrollPos = new int[PAGES];
     private Widgets.NavBar nav;
     private int page = -1;
+    private boolean guest;
 
     // Boot page
     private GradientDrawable heroBg;
@@ -82,6 +87,13 @@ public class MainActivity extends Activity {
     // Library page
     private Picker imagePick, udPick, profilePick;
     private TextView imageInfo;
+    private LinearLayout imageManager, udataManager, backupManager;
+    private TextView storageSummary;
+    private Picker backupPick;
+
+    // Boot profiles
+    private Picker bootProfilePick;
+    private TextView bootProfileStatus;
 
     // Catalog page
     private LinearLayout catalogList, catalogSources;
@@ -106,6 +118,16 @@ public class MainActivity extends Activity {
     private File logFile;
     private BroadcastReceiver downloadReceiver;
 
+    // Guest UI
+    private final ScrollView[] guestScrolls = new ScrollView[GUEST_PAGES];
+    private final int[] guestScrollPos = new int[GUEST_PAGES];
+    private Widgets.NavBar guestNav;
+    private int guestPage = -1;
+    private TextView guestStatus, guestRootStatus, guestRootHint;
+    private LinearLayout guestApps;
+    private M3Switch guestShowSystem, guestTheme;
+    private boolean guestAppsLoading;
+
     // Fixes page: overlay library (assets/overlay_library.txt): fix id -> switch, and the one-tap bundles.
     private final Map<String, M3Switch> fixBoxes = new LinkedHashMap<>();
     private final Map<String, String> fixRequires = new HashMap<>();
@@ -127,15 +149,22 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         prefs = getSharedPreferences("gsiboot", MODE_PRIVATE);
+        guest = GuestMode.isGuest(this);
         Root.init(this);
         logFile = new File(getFilesDir(), "last-boot.log");
         if (logFile.length() > (2L << 20)) logFile.delete();
         m = new M3(this);
-        buildUi();
-        registerDownloadReceiver();
-        requestNotificationPermission();
-        refresh();
-        if (!prefs.getBoolean("onboarded", false)) maybeOnboard();
+        if (guest) {
+            buildGuestUi();
+            guestRefresh();
+        } else {
+            buildUi();
+            registerDownloadReceiver();
+            requestNotificationPermission();
+            refresh();
+            checkBootResult();
+            if (!prefs.getBoolean("onboarded", false)) maybeOnboard();
+        }
     }
 
     @Override protected void onDestroy() {
@@ -482,6 +511,7 @@ public class MainActivity extends Activity {
         FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(m.dp(190), m.dp(190), Gravity.TOP | Gravity.END);
         cp.topMargin = -m.dp(46);
         cp.rightMargin = -m.dp(46);
+        if (m.miuix) cookie.setVisibility(View.INVISIBLE);
         hero.addView(cookie, cp);
 
         LinearLayout hc = vertical();
@@ -557,7 +587,9 @@ public class MainActivity extends Activity {
         permissive = new M3Switch(m);
         permissive.setChecked(prefs.getBoolean("permissive", true));
         permissive.setListener((s, on) -> saveSettings());
-        opt.addView(switchRow("SELinux permissive", "While the guest runs; restored on return", permissive), lp(-1, -2, 18));
+        opt.addView(switchRow("SELinux permissive", "On: permissive for the whole session. Off: rootd takes "
+                + "u:r:kernel:s0 and SELinux switches to enforcing after it starts. Enforcing can block guest apps; "
+                + "if the guest does not boot, return to the host and turn it back on.", permissive), lp(-1, -2, 18));
         LinearLayout to = new LinearLayout(this);
         to.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tc = vertical();
@@ -571,6 +603,49 @@ public class MainActivity extends Activity {
         to.addView(timeoutSec, tp);
         opt.addView(to, lp(-1, -2, 18));
         c.addView(opt, lp(-1, -2, 12));
+
+        // Boot profiles: the whole guest configuration, not just a fix set.
+        c.addView(section("Boot profiles"), lp(-2, -2, 26));
+        LinearLayout bp = card(m.containerLow, 28, 18);
+        bp.addView(m.body("Save the image, userdata, fixes and options together. Loading a profile "
+                + "switches the whole guest in one tap."));
+        bootProfilePick = new Picker("Saved boot profile", null);
+        reloadBootProfiles();
+        bp.addView(bootProfilePick.view, lp(-1, -2, 14));
+        bootProfileStatus = m.body("");
+        bootProfileStatus.setTextSize(12);
+        bp.addView(bootProfileStatus, lp(-1, -2, 8));
+        Widgets.Flow bpRow = new Widgets.Flow(this, m.dp(8));
+        bpRow.addView(btn("Load", Widgets.TONAL, null, v -> loadBootProfile()), new ViewGroupLP(m.dp(46)));
+        bpRow.addView(btn("Save current…", Widgets.TEXT, new Icon(Icon.PLUS, 0), v -> ask("Boot profile name", bootProfilePick.get(), n -> {
+            BootProfiles.save(this, snapshotProfile(n));
+            reloadBootProfiles();
+            bootProfilePick.select(n);
+            updateBootProfileStatus();
+            toast("Boot profile saved");
+        })), new ViewGroupLP(m.dp(46)));
+        bpRow.addView(btn("Update", Widgets.TEXT, null, v -> {
+            String n = bootProfilePick.get();
+            if (n.isEmpty()) { toast("Save a profile first"); return; }
+            BootProfiles.save(this, snapshotProfile(n));
+            reloadBootProfiles();
+            bootProfilePick.select(n);
+            updateBootProfileStatus();
+            toast("Profile updated");
+        }), new ViewGroupLP(m.dp(46)));
+        bpRow.addView(btn("Delete", Widgets.DANGER, null, v -> {
+            String n = bootProfilePick.get();
+            if (n.isEmpty()) return;
+            confirm("Delete the boot profile \"" + n + "\"? Images and userdata are kept.", () -> {
+                BootProfiles.remove(this, n);
+                reloadBootProfiles();
+                updateBootProfileStatus();
+            });
+        }), new ViewGroupLP(m.dp(46)));
+        bp.addView(bpRow, lp(-1, -2, 14));
+        bp.addView(m.body("The last boot is saved automatically as \"Last boot\". A successful boot "
+                + "is marked when the guest reaches its home screen."), lp(-1, -2, 8));
+        c.addView(bp, lp(-1, -2, 10));
 
         // Activity log
         c.addView(section("Activity"), lp(-2, -2, 26));
@@ -612,6 +687,20 @@ public class MainActivity extends Activity {
         LinearLayout c = pageBox();
         header(c, "STORAGE", "Library", "System images and the private storage each guest gets.");
 
+        c.addView(section("Storage"), lp(-2, -2, 24));
+        LinearLayout st = card(m.containerLow, 28, 18);
+        storageSummary = m.body("Checking free space…");
+        st.addView(storageSummary);
+        Widgets.Flow stRow = new Widgets.Flow(this, m.dp(8));
+        stRow.addView(btn("Refresh", Widgets.TONAL, null, v -> refresh()), new ViewGroupLP(m.dp(46)));
+        stRow.addView(btn("Clean temp files", Widgets.TEXT, null, v -> confirm(
+            "Remove unfinished downloads, .part files and the app cache? Finished images and userdata are kept.",
+            () -> task("clean temp", this::cleanTemporary))), new ViewGroupLP(m.dp(46)));
+        st.addView(stRow, lp(-1, -2, 14));
+        st.addView(m.body("The image store is /data/local/tmp/gsiboot. Free space is checked before "
+                + "downloads, imports and new partitions."), lp(-1, -2, 8));
+        c.addView(st, lp(-1, -2, 10));
+
         c.addView(section("System images"), lp(-2, -2, 24));
         LinearLayout img = card(m.containerLow, 28, 18);
         imagePick = new Picker("System image", () -> prefs.edit().putString("image", imagePick.get()).apply());
@@ -628,6 +717,8 @@ public class MainActivity extends Activity {
         imgRow.addView(btn("Delete", Widgets.DANGER, null, v -> confirm("Delete the selected system image file?", () ->
             task("delete image", () -> removeNamed("images", imagePick.get(), ".raw")))), new ViewGroupLP(m.dp(46)));
         img.addView(imgRow, lp(-1, -2, 14));
+        imageManager = vertical();
+        img.addView(imageManager, lp(-1, -2, 8));
         c.addView(img, lp(-1, -2, 10));
 
         c.addView(section("Private userdata"), lp(-2, -2, 28));
@@ -660,7 +751,39 @@ public class MainActivity extends Activity {
                 + "space is freed. Your phone's real data and the system images are not touched.",
             () -> task("delete userdata", () -> doDeleteUserdata(udPick.get())))), new ViewGroupLP(m.dp(46)));
         ud.addView(udRow, lp(-1, -2, 14));
+        udataManager = vertical();
+        ud.addView(udataManager, lp(-1, -2, 8));
         c.addView(ud, lp(-1, -2, 10));
+
+        c.addView(section("Userdata backups"), lp(-2, -2, 28));
+        LinearLayout bk = card(m.containerLow, 28, 18);
+        bk.addView(m.body("Back up the selected userdata to a compressed archive inside the image store. "
+                + "Restoring replaces the partition file; the guest must be returned to the host first."));
+        backupPick = new Picker("Backup archive", null);
+        bk.addView(backupPick.view, lp(-1, -2, 14));
+        backupManager = vertical();
+        bk.addView(backupManager, lp(-1, -2, 8));
+        Widgets.Flow bkRow = new Widgets.Flow(this, m.dp(8));
+        bkRow.addView(btn("Backup selected", Widgets.TONAL, null, v -> {
+            String name = udPick.get();
+            if (name.isEmpty()) { toast("Select a userdata partition first"); return; }
+            confirm("Back up userdata '" + name + "'? This reads the whole partition and can take a few minutes.",
+                () -> task("backup userdata", () -> backupUserdata(name)));
+        }), new ViewGroupLP(m.dp(46)));
+        bkRow.addView(btn("Restore", Widgets.TEXT, null, v -> {
+            String b = backupPick.get();
+            if (b.isEmpty()) { toast("No backup selected"); return; }
+            confirm("Restore '" + b + "' over the selected userdata? The current partition file is replaced.",
+                () -> task("restore userdata", () -> restoreUserdata(b)));
+        }), new ViewGroupLP(m.dp(46)));
+        bkRow.addView(btn("Delete backup", Widgets.DANGER, null, v -> {
+            String b = backupPick.get();
+            if (b.isEmpty()) return;
+            confirm("Delete backup '" + b + "'?", () -> task("delete backup", () -> deleteBackup(b)));
+        }), new ViewGroupLP(m.dp(46)));
+        bkRow.addView(btn("Import…", Widgets.TEXT, null, v -> pick(PICK_BACKUP_IMPORT)), new ViewGroupLP(m.dp(46)));
+        bk.addView(bkRow, lp(-1, -2, 14));
+        c.addView(bk, lp(-1, -2, 10));
 
         c.addView(section("File overlays"), lp(-2, -2, 28));
         LinearLayout ov = card(m.containerLow, 28, 18);
@@ -938,7 +1061,18 @@ public class MainActivity extends Activity {
         LinearLayout c = pageBox();
         header(c, "SETUP", "Settings", "Choose how GsiBoot gets root, install the runtime tools, and prepare Shizuku.");
 
-        c.addView(section("Root method"), lp(-2, -2, 24));
+        c.addView(section("Appearance"), lp(-2, -2, 24));
+        LinearLayout ac = card(m.containerLow, 28, 18);
+        Picker themePick = new Picker("App theme", null);
+        themePick.set(Arrays.asList("Material 3", "MiuiX"), m.miuix ? "MiuiX" : "Material 3");
+        themePick.view.setOnClickListener(v -> showThemeChooser());
+        ac.addView(themePick.view, new LinearLayout.LayoutParams(-1, -2));
+        ac.addView(m.body("Material 3 uses wallpaper colours and expressive shapes. MiuiX uses the "
+                + "HyperOS blue accent, flatter cards and fixed rounded buttons. The choice applies to this device."),
+                lp(-1, -2, 12));
+        c.addView(ac, lp(-1, -2, 10));
+
+        c.addView(section("Root method"), lp(-2, -2, 28));
         LinearLayout rc = card(m.containerLow, 28, 18);
         rootPick = new Picker("Root method", this::applyRootMethod);
         rootPick.set(Arrays.asList(Root.METHOD_LABELS), labelForMethod(Root.method()));
@@ -1424,6 +1558,582 @@ public class MainActivity extends Activity {
         return sb.toString();
     }
 
+    // ------------------------------------------------------------------ boot profiles
+
+    private BootProfiles.Profile snapshotProfile(String name) {
+        String image = imagePick == null ? prefs.getString("image", "") : imagePick.get();
+        String udata = udPick == null ? prefs.getString("udata", "") : udPick.get();
+        return BootProfiles.snapshot(this, name, image, udata, selectedFixes(),
+                shareMedia != null && shareMedia.isChecked(),
+                permissive == null || permissive.isChecked(),
+                timeoutSec == null ? 300 : parse(timeoutSec, 300),
+                sizeGb == null ? 16 : parse(sizeGb, 16),
+                Root.method());
+    }
+
+    private void reloadBootProfiles() {
+        if (bootProfilePick == null) return;
+        List<String> names = new ArrayList<>();
+        for (BootProfiles.Profile p : BootProfiles.list(this)) names.add(p.name);
+        bootProfilePick.set(names, prefs.getString("lastBootProfile", ""));
+        updateBootProfileStatus();
+    }
+
+    private void updateBootProfileStatus() {
+        if (bootProfileStatus == null) return;
+        String name = bootProfilePick == null ? "" : bootProfilePick.get();
+        BootProfiles.Profile p = BootProfiles.find(this, name);
+        if (p == null) {
+            bootProfileStatus.setText("No boot profiles yet. Save the current setup to make switching guests one tap.");
+            return;
+        }
+        String when = p.lastOk > 0
+                ? "Last successful boot: " + android.text.format.DateFormat.format("MMM d, HH:mm", p.lastOk)
+                : "Not marked successful yet";
+        bootProfileStatus.setText(p.summary() + "\n" + when);
+    }
+
+    private void loadBootProfile() {
+        String name = bootProfilePick == null ? "" : bootProfilePick.get();
+        BootProfiles.Profile p = BootProfiles.find(this, name);
+        if (p == null) { toast("No boot profile selected"); return; }
+        prefs.edit()
+                .putString("image", p.image)
+                .putString("udata", p.udata)
+                .putBoolean("shareMedia", p.shareMedia)
+                .putBoolean("permissive", p.permissive)
+                .putInt("timeout", p.timeout)
+                .putInt("sizeGb", p.sizeGb)
+                .putString("overlays", p.fixes)
+                .putString("lastBootProfile", p.name)
+                .apply();
+        Root.setMethod(this, p.rootMethod);
+        if (shareMedia != null) shareMedia.setChecked(p.shareMedia);
+        if (permissive != null) permissive.setChecked(p.permissive);
+        if (timeoutSec != null) timeoutSec.setText(String.valueOf(p.timeout));
+        if (sizeGb != null) sizeGb.setText(String.valueOf(p.sizeGb));
+        setSelection(p.fixes);
+        refresh();
+        toast("Loaded " + p.name);
+    }
+
+    private void checkBootResult() {
+        String out = Root.run("cat " + S + "/last_success_profile 2>/dev/null; "
+                + "stat -c %Y " + S + "/last_success_profile 2>/dev/null");
+        String[] lines = out.split("\\r?\\n");
+        String name = lines.length > 0 ? lines[0].trim() : "";
+        String stamp = lines.length > 1 ? lines[1].trim() : "";
+        if (name.isEmpty()) return;
+        String sig = name + "|" + stamp;
+        if (sig.equals(prefs.getString("lastBootSuccessSig", ""))) return;
+        prefs.edit().putString("lastBootSuccessSig", sig)
+                .putString("lastBootProfile", name).apply();
+        BootProfiles.markOk(this, name);
+        if (bootProfileStatus != null) updateBootProfileStatus();
+        log("last boot succeeded: " + name);
+    }
+
+    private void showThemeChooser() {
+        LinearLayout box = vertical();
+        final Dialog[] dlg = new Dialog[1];
+        String[] labels = {"Material 3", "MiuiX"};
+        String[] values = {M3.THEME_M3, M3.THEME_MIUIX};
+        String current = prefs.getString("uiTheme", M3.THEME_M3);
+        for (int i = 0; i < labels.length; i++) {
+            final String value = values[i];
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+            boolean on = value.equals(current);
+            if (on) row.setBackground(m.shape(m.secondaryContainer, 20));
+            row.addView(m.text(labels[i], 16, on ? m.onSecondaryContainer : m.onSurface, on ? 700 : 500),
+                    new LinearLayout.LayoutParams(0, -2, 1));
+            if (on) row.addView(Widgets.iconView(m, Icon.CHECK, m.onSecondaryContainer, 22));
+            row.setOnClickListener(v -> {
+                if (dlg[0] != null) dlg[0].dismiss();
+                prefs.edit().putString("uiTheme", value).apply();
+                recreate();
+            });
+            box.addView(row, lp(-1, -2, i == 0 ? 0 : 6));
+        }
+        dlg[0] = dialog("App theme", null, box, null, null, "Cancel");
+    }
+
+    // ------------------------------------------------------------------ storage manager
+
+    private void cleanTemporary() {
+        if (downloadRunning) { log("a download is running; finish or cancel it first"); return; }
+        Root.run("rm -f " + S + "/images/*.part " + S + "/userdata/*.part " + S + "/backups/*.part; "
+                + "rm -rf " + S + "/apex_cache/* 2>/dev/null");
+        File cache = getCacheDir();
+        File[] files = cache.listFiles();
+        if (files != null) for (File f : files) deleteTree(f);
+        log("temporary files cleared");
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null) return;
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteTree(k);
+        }
+        f.delete();
+    }
+
+    private void backupUserdata(String name) throws Exception {
+        if (name.isEmpty()) return;
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot create a backup"); return; }
+        long free = FreeSpace.available(S);
+        if (free >= 0 && free < (512L << 20)) {
+            log("not enough free space for a backup (" + Names.humanBytes(free) + " free)");
+            return;
+        }
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new java.util.Date());
+        String file = name + "-" + stamp + ".tgz";
+        String out = Root.run("mkdir -p " + S + "/backups; cd " + S + "/userdata && "
+                + busyboxCmd() + " tar -czf " + S + "/backups/" + file + " '" + name + ".img' 2>&1");
+        if (Root.run("[ -s " + S + "/backups/" + file + " ] && echo yes").contains("yes")) {
+            log("backup created: " + file + " (" + Root.run("stat -c %s " + S + "/backups/" + file).trim() + " bytes)");
+            if (!out.isEmpty()) log(out);
+        } else {
+            log("backup failed" + (out.isEmpty() ? "" : ": " + out));
+        }
+    }
+
+    private void restoreUserdata(String backup) throws Exception {
+        if (backup.isEmpty()) return;
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot restore a backup"); return; }
+        String first = Root.run(busyboxCmd() + " tar -tzf " + S + "/backups/" + backup + " 2>/dev/null | head -n 1").trim();
+        if (!first.endsWith(".img") || first.contains("/")) {
+            log("backup does not contain a userdata image: " + first);
+            return;
+        }
+        String out = Root.run("mkdir -p " + S + "/userdata; cd " + S + "/userdata && "
+                + busyboxCmd() + " tar -xzf " + S + "/backups/" + backup + " 2>&1");
+        if (!out.isEmpty()) log(out);
+        String name = first.substring(0, first.length() - 4);
+        prefs.edit().putString("udata", name).apply();
+        log("restored userdata '" + name + "' from " + backup);
+    }
+
+    private void deleteBackup(String backup) {
+        if (backup.isEmpty()) return;
+        Root.run("rm -f " + S + "/backups/" + backup);
+        log("deleted backup " + backup);
+    }
+
+    private void importBackup(Uri uri) throws Exception {
+        String name = displayName(uri).replaceAll("[^A-Za-z0-9._-]", "_");
+        if (!name.endsWith(".tgz") && !name.endsWith(".tar.gz")) name = name + ".tgz";
+        Root.run("mkdir -p " + S + "/backups");
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) throw new IOException("cannot read the selected backup");
+            Root.pipeTo(in, S + "/backups/" + name);
+        }
+        log("imported backup " + name);
+    }
+
+    private boolean guestRunningOrMounted() {
+        return !Root.run("pidof zygote_exec").isEmpty()
+                || !Root.run("grep -c " + S + "/data /proc/mounts").trim().equals("0");
+    }
+
+    private void renderStorage(long free, List<Storage.Item> imgs, List<Storage.Item> uds,
+                               List<Storage.Item> backups, String usage) {
+        if (storageSummary != null) {
+            String text = "Free in the image store: " + (free < 0 ? "unknown" : Names.humanBytes(free));
+            if (!usage.isEmpty()) text += "\n" + usage;
+            text += "\n" + imgs.size() + (imgs.size() == 1 ? " image" : " images")
+                    + " · " + uds.size() + (uds.size() == 1 ? " userdata" : " userdata")
+                    + " · " + backups.size() + (backups.size() == 1 ? " backup" : " backups");
+            storageSummary.setText(text);
+        }
+        if (imageManager != null) {
+            imageManager.removeAllViews();
+            if (imgs.isEmpty()) imageManager.addView(m.body("No system images yet."));
+            for (Storage.Item it : imgs) {
+                imageManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
+                        new String[] {"Use", "Delete"}, new Runnable[] {
+                            () -> { prefs.edit().putString("image", it.name).apply(); imagePick.select(it.name); refresh(); },
+                            () -> confirm("Delete image '" + it.name + "'? Boot profiles that use it will need another image.",
+                                    () -> task("delete image", () -> { removeNamed("images", it.name, ".raw"); refresh(); }))
+                        }), lp(-1, -2, 6));
+            }
+        }
+        if (udataManager != null) {
+            udataManager.removeAllViews();
+            if (uds.isEmpty()) udataManager.addView(m.body("No userdata partitions yet."));
+            for (Storage.Item it : uds) {
+                udataManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
+                        new String[] {"Use", "Backup", "Delete"}, new Runnable[] {
+                            () -> { prefs.edit().putString("udata", it.name).apply(); udPick.select(it.name); refresh(); },
+                            () -> confirm("Back up userdata '" + it.name + "'? This can take a few minutes.",
+                                    () -> task("backup userdata", () -> backupUserdata(it.name))),
+                            () -> confirm("Delete userdata '" + it.name + "'? All apps and accounts in it are erased.",
+                                    () -> task("delete userdata", () -> { doDeleteUserdata(it.name); refresh(); }))
+                        }), lp(-1, -2, 6));
+            }
+        }
+        if (backupManager != null) {
+            backupManager.removeAllViews();
+            List<String> names = new ArrayList<>();
+            for (Storage.Item it : backups) names.add(it.name);
+            if (backupPick != null) backupPick.set(names, backupPick.get());
+            if (backups.isEmpty()) backupManager.addView(m.body("No backups yet."));
+            for (Storage.Item it : backups) {
+                backupManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
+                        new String[] {"Restore", "Delete"}, new Runnable[] {
+                            () -> confirm("Restore '" + it.name + "' over the selected userdata?",
+                                    () -> task("restore userdata", () -> restoreUserdata(it.name))),
+                            () -> confirm("Delete backup '" + it.name + "'?",
+                                    () -> task("delete backup", () -> { deleteBackup(it.name); refresh(); }))
+                        }), lp(-1, -2, 6));
+            }
+        }
+    }
+
+    private LinearLayout managerRow(String title, String sub, String[] labels, Runnable[] actions) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, m.dp(10), 0, m.dp(10));
+        LinearLayout col = vertical();
+        col.addView(m.text(title, 15, m.onSurface, 650));
+        TextView d = m.body(sub);
+        d.setTextSize(12);
+        col.addView(d, lp(-1, -2, 2));
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        Widgets.Flow flow = new Widgets.Flow(this, m.dp(6));
+        for (int i = 0; i < labels.length; i++) {
+            final Runnable action = actions[i];
+            int style = "Delete".equals(labels[i]) ? Widgets.DANGER : ("Use".equals(labels[i]) ? Widgets.TONAL : Widgets.TEXT);
+            flow.addView(btn(labels[i], style, null, v -> action.run()), new ViewGroupLP(m.dp(36)));
+        }
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+        p.leftMargin = m.dp(8);
+        row.addView(flow, p);
+        return row;
+    }
+
+    private static String modified(long seconds) {
+        if (seconds <= 0) return "unknown date";
+        return android.text.format.DateFormat.format("MMM d, HH:mm", seconds * 1000L).toString();
+    }
+
+    // ------------------------------------------------------------------ guest UI
+
+    private static final class GuestApp {
+        final String label, pkg;
+        final int uid;
+        final boolean system;
+        GuestApp(String label, String pkg, int uid, boolean system) {
+            this.label = label;
+            this.pkg = pkg;
+            this.uid = uid;
+            this.system = system;
+        }
+    }
+
+    private void buildGuestUi() {
+        Window w = getWindow();
+        w.setStatusBarColor(m.surface);
+        w.setNavigationBarColor(m.miuix ? m.surface : m.container);
+        int f = w.getDecorView().getSystemUiVisibility();
+        if (!m.dark) f |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        else f &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        w.getDecorView().setSystemUiVisibility(f);
+
+        LinearLayout root = vertical();
+        root.setBackgroundColor(m.surface);
+        FrameLayout pages = new FrameLayout(this);
+        View[] built = {buildGuestHomePage(), buildGuestRootPage(), buildGuestSettingsPage()};
+        for (int i = 0; i < GUEST_PAGES; i++) {
+            guestScrolls[i] = new ScrollView(this);
+            guestScrolls[i].setVerticalScrollBarEnabled(false);
+            guestScrolls[i].addView(built[i]);
+            guestScrolls[i].setVisibility(View.GONE);
+            pages.addView(guestScrolls[i], new FrameLayout.LayoutParams(-1, -1));
+        }
+        root.addView(pages, new LinearLayout.LayoutParams(-1, 0, 1));
+        guestNav = new Widgets.NavBar(m, new String[] {"Guest", "Root", "Settings"},
+                new int[] {Icon.POWER, Icon.TUNE, Icon.SETTINGS}, i -> showGuestPage(i, true));
+        root.addView(guestNav, new LinearLayout.LayoutParams(-1, -2));
+        setContentView(root);
+        showGuestPage(prefs.getInt("guestPage", 0), false);
+    }
+
+    private void showGuestPage(int i, boolean animate) {
+        if (i == guestPage) return;
+        if (guestPage >= 0 && guestScrolls[guestPage] != null) guestScrollPos[guestPage] = guestScrolls[guestPage].getScrollY();
+        int old = guestPage;
+        guestPage = i;
+        prefs.edit().putInt("guestPage", i).apply();
+        guestNav.select(i, false);
+        for (int k = 0; k < GUEST_PAGES; k++) {
+            ScrollView s = guestScrolls[k];
+            s.animate().cancel();
+            if (k == i) {
+                s.setVisibility(View.VISIBLE);
+                s.post(() -> s.scrollTo(0, guestScrollPos[i]));
+                if (animate && old >= 0) {
+                    s.setAlpha(0f);
+                    s.setTranslationX(m.dp(i > old ? 28 : -28));
+                    s.animate().alpha(1f).translationX(0).setDuration(260)
+                            .setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f)).start();
+                } else {
+                    s.setAlpha(1f);
+                    s.setTranslationX(0);
+                }
+            } else if (k == old && animate) {
+                final int kk = k;
+                s.animate().alpha(0f).setDuration(120).withEndAction(() -> { if (guestPage != kk) s.setVisibility(View.GONE); }).start();
+            } else {
+                s.setVisibility(View.GONE);
+            }
+        }
+    }
+
+    private View buildGuestHomePage() {
+        LinearLayout c = pageBox();
+        header(c, "GSIBOOT GUEST", "Guest session", "This copy of GsiBoot runs inside the guest Android.");
+
+        LinearLayout hero = card(m.primaryContainer, 36, 24);
+        TextView chip = m.text("RUNNING", 11, m.onPrimaryContainer, 800);
+        chip.setLetterSpacing(0.14f);
+        chip.setPadding(m.dp(12), m.dp(6), m.dp(12), m.dp(6));
+        chip.setBackground(m.shape(M3.alpha(m.onPrimaryContainer, 0.12f), 14));
+        hero.addView(chip, new LinearLayout.LayoutParams(-2, -2));
+        guestStatus = m.text("Guest is running", 28, m.onPrimaryContainer, 800);
+        hero.addView(guestStatus, lp(-1, -2, 14));
+        TextView sub = m.text("Use Return to host when you are done. The host Android comes back in place; "
+                + "nothing is flashed and the guest keeps its data.", 14, m.onPrimaryContainer, 450);
+        hero.addView(sub, lp(-1, -2, 6));
+        c.addView(hero, lp(-1, -2, 22));
+
+        MorphButton back = btn("Return to host", Widgets.FILLED, new Icon(Icon.HOME, 0),
+                v -> task("return to host", this::doGuestReturn));
+        back.setTextSize(18);
+        c.addView(back, lp(-1, m.dp(72), 14));
+        c.addView(m.body("The guest's GsiBoot app has a small root daemon so it can return to the host, "
+                + "run diagnostics, and let you grant root to guest apps."), lp(-1, -2, 8));
+
+        c.addView(section("This session"), lp(-2, -2, 26));
+        LinearLayout info = card(m.containerLow, 24, 18);
+        info.addView(switchRow("Root control", "Choose which guest apps may use su", null, () -> showGuestPage(1, true)));
+        info.addView(switchRow("App theme", (m.miuix ? "MiuiX" : "Material 3")
+                + " · choose Material 3 or MiuiX", null, () -> showThemeChooser()), lp(-1, -2, 14));
+        c.addView(info, lp(-1, -2, 10));
+
+        c.addView(section("Session log"), lp(-2, -2, 26));
+        Widgets.Flow actions = new Widgets.Flow(this, m.dp(8));
+        actions.addView(btn("Root daemon log", Widgets.TEXT, null, v -> showGuestRootLog()), new ViewGroupLP(m.dp(40)));
+        actions.addView(btn("Test root", Widgets.TEXT, null, v -> task("root test", this::doGuestRootTest)), new ViewGroupLP(m.dp(40)));
+        c.addView(actions, lp(-1, -2, 6));
+        return c;
+    }
+
+    /** A switch-like row that opens a page instead of toggling. */
+    private LinearLayout switchRow(String title, String sub, M3Switch ignored, Runnable onClick) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setClickable(true);
+        LinearLayout col = vertical();
+        col.addView(m.text(title, 16, m.onSurface, 600));
+        if (sub != null) col.addView(m.body(sub), lp(-1, -2, 2));
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+        row.addView(Widgets.iconView(m, Icon.CHEVRON, m.onSurfaceVariant, 24));
+        row.setOnClickListener(v -> onClick.run());
+        return row;
+    }
+
+    private View buildGuestRootPage() {
+        LinearLayout c = pageBox();
+        header(c, "ROOT", "Guest root", "GsiBoot's root daemon runs inside the guest. Grant root only to apps you trust.");
+
+        LinearLayout st = card(m.containerLow, 24, 18);
+        guestRootStatus = m.body("Checking the root daemon…");
+        st.addView(guestRootStatus);
+        guestRootHint = m.body("The daemon runs as root with u:r:kernel:s0. The host setting chooses whether "
+                + "SELinux stays permissive or switches to enforcing after the daemon is ready.");
+        guestRootHint.setTextSize(12);
+        st.addView(guestRootHint, lp(-1, -2, 8));
+        Widgets.Flow row = new Widgets.Flow(this, m.dp(8));
+        row.addView(btn("Test root", Widgets.TONAL, null, v -> task("root test", this::doGuestRootTest)), new ViewGroupLP(m.dp(46)));
+        row.addView(btn("Refresh apps", Widgets.TEXT, null, v -> loadGuestApps()), new ViewGroupLP(m.dp(46)));
+        row.addView(btn("Root log", Widgets.TEXT, null, v -> showGuestRootLog()), new ViewGroupLP(m.dp(46)));
+        st.addView(row, lp(-1, -2, 14));
+        c.addView(st, lp(-1, -2, 12));
+
+        c.addView(section("Grant root to apps"), lp(-2, -2, 26));
+        LinearLayout apps = card(m.containerLow, 24, 14);
+        guestShowSystem = new M3Switch(m);
+        guestShowSystem.setListener((s, on) -> loadGuestApps());
+        apps.addView(switchRow("Show system apps", "Most root apps are installed by the user", guestShowSystem), lp(-1, -2, 6));
+        guestApps = vertical();
+        apps.addView(guestApps, lp(-1, -2, 8));
+        Widgets.Flow ar = new Widgets.Flow(this, m.dp(8));
+        ar.addView(btn("Revoke all", Widgets.DANGER, null, v -> confirm(
+                "Remove root from every guest app? GsiBoot itself keeps access to the daemon.",
+                () -> task("revoke root", () -> revokeAllGuestRoot()))), new ViewGroupLP(m.dp(46)));
+        apps.addView(ar, lp(-1, -2, 8));
+        c.addView(apps, lp(-1, -2, 10));
+        loadGuestApps();
+        return c;
+    }
+
+    private View buildGuestSettingsPage() {
+        LinearLayout c = pageBox();
+        header(c, "SETUP", "Settings", "Appearance and information for the guest copy of GsiBoot.");
+
+        c.addView(section("Appearance"), lp(-2, -2, 24));
+        LinearLayout ap = card(m.containerLow, 24, 18);
+        ap.addView(switchRow("App theme", (m.miuix ? "MiuiX" : "Material 3")
+                + " · Material 3 uses wallpaper colours, MiuiX the HyperOS blue accent",
+                null, this::showThemeChooser));
+        c.addView(ap, lp(-1, -2, 10));
+
+        c.addView(section("About"), lp(-2, -2, 26));
+        LinearLayout ab = card(m.containerLow, 24, 18);
+        ab.addView(m.body("Installed version: " + Diagnostics.version(this)));
+        ab.addView(m.body("Device: " + Build.MANUFACTURER + " " + Build.MODEL
+                + "\nAndroid: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"),
+                lp(-1, -2, 8));
+        ab.addView(m.body("Root daemon socket: /data/local/tmp/gsiboot-rootd.sock\n"
+                + "Allowlist: /data/local/tmp/gsiboot-rootd.allow"), lp(-1, -2, 8));
+        ab.addView(btn("Return to host", Widgets.TONAL, new Icon(Icon.HOME, 0),
+                v -> task("return to host", this::doGuestReturn)), lp(-1, m.dp(48), 14));
+        c.addView(ab, lp(-1, -2, 10));
+        return c;
+    }
+
+    private void guestRefresh() {
+        new Thread(() -> {
+            final boolean root = Root.available();
+            final String backend = root ? Root.shortBackend() : "none";
+            final String se = Root.run("getenforce").trim();
+            final boolean socket = Root.tempRootAlive();
+            final String logTail = Root.run("tail -n 3 /data/local/tmp/gsiboot-rootd.log 2>/dev/null").trim();
+            runOnUiThread(() -> {
+                if (guestStatus != null) {
+                    guestStatus.setText(root ? "Guest is running" : "Root daemon is not ready");
+                }
+                if (guestRootStatus != null) {
+                    guestRootStatus.setText("Root backend: " + backend
+                            + "\nSELinux: " + (se.isEmpty() ? "unknown" : se)
+                            + "\nDaemon socket: " + (socket ? "answering" : "not answering")
+                            + (logTail.isEmpty() ? "" : "\n" + logTail));
+                }
+            });
+        }).start();
+    }
+
+    private void doGuestReturn() {
+        log("asking the guest root daemon to return to the host…");
+        // The host's stage is not mounted in the guest any more (gsi_inner detaches the old
+        // root). pid 1 is the host init, so enter its mount namespace and run the host copy
+        // of gsi_return.sh through /proc/1/root.
+        String out = Root.run("BB=/system/xbin/busybox; [ -x $BB ] || BB=busybox; "
+                + "$BB nsenter -t 1 -m -- /system/bin/sh /proc/1/root" + S + "/gsi_return.sh 2>&1");
+        log(out);
+        toast("Return requested. If the screen stays black, hold power to reboot.");
+    }
+
+    private void doGuestRootTest() {
+        String out = Root.run("id; getenforce; cat /proc/self/attr/current 2>/dev/null");
+        log(out);
+        runOnUiThread(() -> {
+            if (guestRootStatus != null) guestRootStatus.setText(out);
+        });
+    }
+
+    private void showGuestRootLog() {
+        String text = Root.run("tail -n 100 /data/local/tmp/gsiboot-rootd.log 2>/dev/null");
+        if (text.isEmpty()) text = "The root daemon has not written a log yet.";
+        dialog("Guest root daemon", text, null, null, null, "Close");
+    }
+
+    private void loadGuestApps() {
+        if (guestApps == null || guestAppsLoading) return;
+        guestAppsLoading = true;
+        final boolean showSystem = guestShowSystem != null && guestShowSystem.isChecked();
+        new Thread(() -> {
+            List<GuestApp> rows = new ArrayList<>();
+            java.util.Set<Integer> allowed = new java.util.HashSet<>();
+            try {
+                for (String line : Root.run("cat /data/local/tmp/gsiboot-rootd.allow 2>/dev/null").split("\\r?\\n")) {
+                    String[] f = line.trim().split("\\s+");
+                    if (f.length > 0) try { allowed.add(Integer.parseInt(f[0])); } catch (NumberFormatException ignored) {}
+                }
+                PackageManager pm = getPackageManager();
+                for (PackageInfo pi : pm.getInstalledPackages(0)) {
+                    ApplicationInfo ai = pi.applicationInfo;
+                    if (ai == null) continue;
+                    boolean system = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    if (system && !showSystem) continue;
+                    String label;
+                    try { label = pm.getApplicationLabel(ai).toString(); }
+                    catch (Exception e) { label = pi.packageName; }
+                    rows.add(new GuestApp(label, pi.packageName, ai.uid, system));
+                }
+                rows.sort((a, b) -> a.label.compareToIgnoreCase(b.label));
+            } catch (Exception e) {
+                log("could not list apps: " + e);
+            }
+            final List<GuestApp> found = rows;
+            final java.util.Set<Integer> granted = allowed;
+            runOnUiThread(() -> {
+                guestAppsLoading = false;
+                renderGuestApps(found, granted);
+                guestRefresh();
+            });
+        }).start();
+    }
+
+    private void renderGuestApps(List<GuestApp> rows, java.util.Set<Integer> allowed) {
+        if (guestApps == null) return;
+        guestApps.removeAllViews();
+        if (rows.isEmpty()) {
+            guestApps.addView(m.body("No apps match this filter."));
+            return;
+        }
+        for (GuestApp app : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, m.dp(10), 0, m.dp(10));
+            LinearLayout col = vertical();
+            col.addView(m.text(app.label, 15, m.onSurface, 650));
+            col.addView(m.body(app.pkg + " · uid " + app.uid + (app.system ? " · system" : "")), lp(-1, -2, 2));
+            row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+            M3Switch sw = new M3Switch(m);
+            sw.setChecked(allowed.contains(app.uid));
+            sw.setListener((s, on) -> setGuestAppRoot(app.uid, app.pkg, on));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
+            p.leftMargin = m.dp(12);
+            row.addView(sw, p);
+            guestApps.addView(row);
+        }
+    }
+
+    private void setGuestAppRoot(int uid, String pkg, boolean on) {
+        String allow = "/data/local/tmp/gsiboot-rootd.allow";
+        String safePkg = pkg.replaceAll("[^A-Za-z0-9._]", "");
+        String cmd = "A=" + allow + "; { grep -v '^" + uid + " ' \"$A\" 2>/dev/null; "
+                + (on ? "echo '" + uid + " " + safePkg + "'" : "true") + "; } > \"$A.tmp\" && "
+                + "mv \"$A.tmp\" \"$A\" && chmod 600 \"$A\"; "
+                + "grep -c . \"$A\" 2>/dev/null";
+        String out = Root.run(cmd);
+        log((on ? "granted root to " : "revoked root from ") + pkg + " (" + out.trim() + " entries)");
+        loadGuestApps();
+    }
+
+    private void revokeAllGuestRoot() {
+        Root.run("rm -f /data/local/tmp/gsiboot-rootd.allow; "
+                + "touch /data/local/tmp/gsiboot-rootd.allow; chmod 600 /data/local/tmp/gsiboot-rootd.allow");
+        log("all guest app root grants revoked");
+        loadGuestApps();
+    }
+
     // ------------------------------------------------------------------ tasks, log, settings
 
     private void log(String s) {
@@ -1596,18 +2306,18 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             try { r.run(); }
             catch (Throwable t) { log(name + " failed: " + t); }
-            finally { busy = false; runOnUiThread(() -> { setBusyUi(false); refresh(); }); }
+            finally { busy = false; runOnUiThread(() -> { setBusyUi(false); if (guest) guestRefresh(); else refresh(); }); }
         }).start();
     }
 
     private void setBusyUi(boolean on) {
         runOnUiThread(() -> {
-            wavy.setVisibility(on ? View.VISIBLE : View.GONE);
-            cookie.setSpinning(on || cookieRunning);
+            if (wavy != null) wavy.setVisibility(on ? View.VISIBLE : View.GONE);
+            if (cookie != null) cookie.setSpinning(on || cookieRunning);
             float a = on ? 0.55f : 1f;
-            bootBtn.setAlpha(a);
-            returnBtn.setAlpha(a);
-            setupBtn.setAlpha(a);
+            if (bootBtn != null) bootBtn.setAlpha(a);
+            if (returnBtn != null) returnBtn.setAlpha(a);
+            if (setupBtn != null) setupBtn.setAlpha(a);
             if (tempBtn != null) tempBtn.setAlpha(a);
         });
     }
@@ -1617,7 +2327,7 @@ public class MainActivity extends Activity {
     private boolean cookieRunning;
 
     private void saveSettings() {
-        if (sizeGb == null || timeoutSec == null || shareMedia == null) return;
+        if (guest || sizeGb == null || timeoutSec == null || shareMedia == null) return;
         int gb = parse(sizeGb, 16), to = parse(timeoutSec, 300);
         prefs.edit().putInt("sizeGb", gb).putInt("timeout", to)
             .putBoolean("shareMedia", shareMedia.isChecked())
@@ -1626,8 +2336,9 @@ public class MainActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        saveSettings();
-        if (page >= 0 && page < scrolls.length && scrolls[page] != null) scrollPos[page] = scrolls[page].getScrollY();
+        if (!guest) saveSettings();
+        if (guest && guestPage >= 0) prefs.edit().putInt("guestPage", guestPage).apply();
+        if (!guest && page >= 0 && page < scrolls.length && scrolls[page] != null) scrollPos[page] = scrolls[page].getScrollY();
         flushLog();
         super.onPause();
     }
@@ -1665,6 +2376,14 @@ public class MainActivity extends Activity {
             String ov = Root.run("grep -c . " + S + "/overlays.txt 2>/dev/null");
             String up = Root.run("pidof zygote_exec");
             String se = Root.run("getenforce");
+            final List<Storage.Item> imageItems = Storage.list(S + "/images", ".raw");
+            final List<Storage.Item> udataItems = Storage.list(S + "/userdata", ".img");
+            final List<Storage.Item> backups = Storage.list(S + "/backups", ".tgz");
+            final long free = FreeSpace.available(S);
+            String usage = Root.run("used=$(du -sk " + S + "/images " + S + "/userdata " + S + "/backups 2>/dev/null | "
+                    + "awk '{s+=$1} END {print s+0}'); parts=$(ls " + S + "/images/*.part " + S + "/userdata/*.part 2>/dev/null | "
+                    + "grep -c .); echo \"Stored: $((used / 1024)) MB · unfinished: $parts\"");
+            final String usageText = usage.trim();
             final int nOn = fixSel.isEmpty() ? 0 : fixSel.split(",").length;
             final boolean running = !up.isEmpty();
             final String fsys = size(sys), fud = size(ud), fov = ov.matches("\\d+") ? ov : "0", fse = se;
@@ -1682,6 +2401,8 @@ public class MainActivity extends Activity {
                 busyboxStaged = bbStaged;
                 if (fellBack) log("the temporary-root socket stopped answering; using su");
                 refreshSettingsUi();
+                reloadBootProfiles();
+                renderStorage(free, imageItems, udataItems, backups, usageText);
                 showStatus(froot, backend, tempRoot, tempSupported, running, fse, fsi, fsys, fsu, fud, nOn, fov);
             });
         }).start();
@@ -1783,6 +2504,11 @@ public class MainActivity extends Activity {
             task("diagnostics", () -> {
                 exportDiagnostics(uri);
                 runOnUiThread(() -> toast("Diagnostics exported"));
+            });
+        } else if (req == PICK_BACKUP_IMPORT) {
+            task("import backup", () -> {
+                importBackup(uri);
+                runOnUiThread(() -> toast("Backup imported"));
             });
         }
     }
@@ -1966,6 +2692,17 @@ public class MainActivity extends Activity {
     private void doUserdata(String name) throws Exception {
         int gb = parse(sizeGb, 16);
         if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot create userdata"); return; }
+        long need = (long) gb * 1073741824L;
+        long free = FreeSpace.available(S);
+        if (free >= 0 && free < need) {
+            log("WARNING: not enough free space for a " + gb + " GB partition (only "
+                    + Names.humanBytes(free) + " free). The image is sparse, but the guest will stop "
+                    + "when the disk fills. Free space or choose a smaller size.");
+            if (free < need / 2) {
+                log("aborting: less than half the requested size is free");
+                return;
+            }
+        }
         String f = S + "/userdata/" + name + ".img";
         log("creating " + gb + " GB sparse userdata '" + name + "'");
         Root.run("mkdir -p " + S + "/userdata; rm -f " + f);
@@ -1981,6 +2718,7 @@ public class MainActivity extends Activity {
         String cfg = "SHARE_MEDIA=" + (shareMedia.isChecked() ? 1 : 0) + "\n"
             + "SELINUX_PERMISSIVE=" + (permissive.isChecked() ? 1 : 0) + "\n"
             + "BOOT_TIMEOUT=" + parse(timeoutSec, 300) + "\n"
+            + "BOOT_PROFILE=" + prefs.getString("lastBootProfile", "") + "\n"
             + "OVERLAYS=" + selectedFixes() + "\n"
             + (imagePick.get().isEmpty() ? "" : "SYSTEM_IMG=" + S + "/images/" + imagePick.get() + ".raw\n")
             + (udPick.get().isEmpty() ? "" : "USERDATA_IMG=" + S + "/userdata/" + udPick.get() + ".img\n");
@@ -1990,8 +2728,16 @@ public class MainActivity extends Activity {
     private void doBoot() throws Exception {
         if (!Root.available()) { log("no root"); return; }
         if (!Busybox.ensure(this, this::log)) { log("BusyBox missing; open Settings and download it, then retry."); return; }
+        // Auto-save the configuration that is about to boot. It becomes "Last boot"; the
+        // guest writes a success marker once its home screen answers. A named profile that
+        // was loaded stays the active profile, so its success mark updates too.
+        String active = prefs.getString("lastBootProfile", "");
+        BootProfiles.save(this, snapshotProfile("Last boot"));
+        if (active.isEmpty() || BootProfiles.find(this, active) == null) active = "Last boot";
+        prefs.edit().putString("lastBootProfile", active).apply();
         Root.installScripts(this, s -> {});
         writeConfig();
+        Root.run("date +%s > " + S + "/boot_attempt");
         log("launching; the screen will go black and the guest takes over");
         flushLog();
         Root.run("nohup /system/bin/sh " + S + "/gsi_switch.sh > " + S + "/switch.log 2>&1 < /dev/null &");

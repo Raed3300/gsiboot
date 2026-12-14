@@ -144,11 +144,13 @@ final class Widgets {
         private final GradientDrawable fill = new GradientDrawable();
         private final GradientDrawable mask = new GradientDrawable();
         private final float pressedPx;
+        private final boolean miuix;
         private float rest, cur;
         private ValueAnimator anim;
 
         MorphButton(M3 m, CharSequence label, int style, Icon icon) {
             super(m.ctx);
+            miuix = m.miuix;
             int bg, fg, stroke = 0;
             switch (style) {
                 case FILLED: bg = m.primary; fg = m.onPrimary; break;
@@ -165,12 +167,12 @@ final class Widgets {
             setText(label);
             setTextColor(fg);
             setTypeface(m.tf(style == FILLED ? 700 : 600));
-            setTextSize(style == FILLED ? 16 : 14);
+            setTextSize(style == FILLED ? (miuix ? 15 : 16) : 14);
             setAllCaps(false);
             setGravity(Gravity.CENTER);
             setSingleLine(true);
-            setLetterSpacing(0.01f);
-            setPadding(m.dp(22), 0, m.dp(22), 0);
+            setLetterSpacing(miuix ? 0f : 0.01f);
+            setPadding(m.dp(miuix ? 18 : 22), 0, m.dp(miuix ? 18 : 22), 0);
             if (icon != null) {
                 icon.setColor(fg);
                 icon.setBounds(0, 0, m.dp(20), m.dp(20));
@@ -185,8 +187,13 @@ final class Widgets {
         @Override protected void onSizeChanged(int w, int h, int ow, int oh) {
             super.onSizeChanged(w, h, ow, oh);
             rest = h / 2f;
-            if (anim == null || !anim.isRunning()) apply(isPressed() ? pressedPx : rest);
+            if (anim == null || !anim.isRunning()) {
+                if (miuix) apply(Math.min(mDensity(), rest));
+                else apply(isPressed() ? pressedPx : rest);
+            }
         }
+
+        private float mDensity() { return getResources().getDisplayMetrics().density * 12f; }
 
         private void apply(float r) {
             cur = r;
@@ -198,7 +205,7 @@ final class Widgets {
         @Override public void setPressed(boolean pressed) {
             boolean was = isPressed();
             super.setPressed(pressed);
-            if (rest == 0 || was == pressed) return;
+            if (miuix || rest == 0 || was == pressed) return;
             if (anim != null) anim.cancel();
             anim = ValueAnimator.ofFloat(cur, pressed ? Math.min(pressedPx, rest) : rest);
             anim.setDuration(pressed ? 120 : 260);
@@ -275,6 +282,19 @@ final class Widgets {
 
         @Override protected void onDraw(Canvas cv) {
             float t = Math.max(0f, Math.min(1f, prog));
+            if (m.miuix) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(M3.blend(m.containerHighest, m.primary, t));
+                cv.drawRoundRect(new RectF(m.dp(1), m.dp(3), m.dp(51), m.dp(29)), m.dp(13), m.dp(13), p);
+                float cx = m.dp(15) + (m.dp(37) - m.dp(15)) * t;
+                p.setColor(0xFFFFFFFF);
+                cv.drawCircle(cx, m.dp(16), m.dp(11 + press), p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(m.dp(1));
+                p.setColor(M3.alpha(0xFF000000, 0.12f));
+                cv.drawCircle(cx, m.dp(16), m.dp(11 + press), p);
+                return;
+            }
             RectF track = new RectF(m.dp(1), m.dp(1), m.dp(51), m.dp(31));
             p.setStyle(Paint.Style.FILL);
             p.setColor(M3.blend(m.containerHighest, m.primary, t));
@@ -436,7 +456,7 @@ final class Widgets {
             super(m.ctx);
             this.m = m;
             setOrientation(HORIZONTAL);
-            setBackgroundColor(m.container);
+            setBackgroundColor(m.miuix ? m.surface : m.container);
             setPadding(m.dp(8), m.dp(12), m.dp(8), m.dp(16));
             int n = names.length;
             indicator = new View[n];
@@ -452,7 +472,8 @@ final class Widgets {
 
                 FrameLayout holder = new FrameLayout(m.ctx);
                 indicator[i] = new View(m.ctx);
-                indicator[i].setBackground(m.shape(m.secondaryContainer, 16));
+                indicator[i].setBackground(m.shape(m.miuix ? m.primaryContainer : m.secondaryContainer,
+                        m.miuix ? 12 : 16));
                 indicator[i].setScaleX(0f);
                 holder.addView(indicator[i], new FrameLayout.LayoutParams(m.dp(64), m.dp(32)));
                 icons[i] = new Icon(iconTypes[i], m.onSurfaceVariant);
@@ -485,9 +506,9 @@ final class Widgets {
                 } else {
                     indicator[k].setScaleX(to);
                 }
-                icons[k].setColor(on ? m.onSecondaryContainer : m.onSurfaceVariant);
+                icons[k].setColor(on ? (m.miuix ? m.onPrimaryContainer : m.onSecondaryContainer) : m.onSurfaceVariant);
                 labels[k].setTextColor(on ? m.onSurface : m.onSurfaceVariant);
-                labels[k].setTypeface(m.tf(on ? 800 : 600));
+                labels[k].setTypeface(m.tf(on ? (m.miuix ? 700 : 800) : 600));
             }
         }
     }

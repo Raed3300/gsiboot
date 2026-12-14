@@ -27,7 +27,7 @@ final class Root {
     static final String TEMP_ROOT_DIR = "temp_root";
     static final String[] SCRIPTS = {
         "common.sh", "gsi_prepare.sh", "gsi_inner.sh", "gsi_switch.sh", "gsi_return.sh", "gsi_guard.sh", "art_tune.sh",
-        "guest_helpers.sh", "guest_magisk.sh", "zygote_exec", "apexinfo", "sphalprobe", "apexfake", "svckeep", "netperm", "bpfpin", "bpf_maps.txt", "fake_services.txt", "renamesoname", "wdfeed", "libbinder_ndk_shim.so", "libgsiboot_compat.so", "probe.dex"
+        "guest_helpers.sh", "guest_magisk.sh", "guest_rootd.sh", "gsiboot-rootd", "gsisu", "zygote_exec", "apexinfo", "sphalprobe", "apexfake", "svckeep", "netperm", "bpfpin", "bpf_maps.txt", "fake_services.txt", "renamesoname", "wdfeed", "libbinder_ndk_shim.so", "libgsiboot_compat.so", "probe.dex"
     };
 
     interface Log { void line(String s); }
@@ -43,19 +43,25 @@ final class Root {
     private static String socketPath;
     private static String method = METHOD_AUTO;
     private static volatile boolean fellBack;
+    private static boolean guest;
 
     private Root() {}
 
     /** Must run before any root command so the temp-root socket and method are known. */
     static void init(Context c) {
-        socketPath = new File(tempDir(c), "rootd.sock").getAbsolutePath();
+        guest = GuestMode.isGuest(c);
+        socketPath = guest
+                ? "/data/local/tmp/gsiboot-rootd.sock"
+                : new File(tempDir(c), "rootd.sock").getAbsolutePath();
         method = c.getSharedPreferences("gsiboot", Context.MODE_PRIVATE)
                 .getString("rootMethod", METHOD_AUTO);
     }
 
+    static boolean inGuest() { return guest; }
+
     static String method() { return method; }
 
-    static boolean usingTemp() { return METHOD_TEMP.equals(method) || METHOD_AUTO.equals(method); }
+    static boolean usingTemp() { return !guest && (METHOD_TEMP.equals(method) || METHOD_AUTO.equals(method)); }
 
     static void setMethod(Context c, String value) {
         if (METHOD_SU.equals(value) || METHOD_TEMP.equals(value) || METHOD_AUTO.equals(value)) method = value;
@@ -77,15 +83,15 @@ final class Root {
 
     /** Runs one command as root and returns combined output. */
     static String run(String cmd) {
-        if (usingTemp() && socketPresent()) {
+        if (socketPresent() && (guest || usingTemp())) {
             try {
                 return socketExec(cmd);
             } catch (IOException ignored) {
                 // Stale socket or daemon shutting down: fall through to su.
-                if (!METHOD_TEMP.equals(method)) fellBack = true;
+                if (!guest && !METHOD_TEMP.equals(method)) fellBack = true;
             }
         }
-        if (!METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
+        if (!guest && !METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
             return "ERR: temporary root is not running";
         }
         try {
@@ -115,8 +121,9 @@ final class Root {
 
     /** Human-readable root backend for Settings and diagnostics. */
     static String backend() {
-        if (tempRootAlive()) return "LSPrivilege temporary root";
+        if (!guest && tempRootAlive()) return "LSPrivilege temporary root";
         if (!available()) return "none";
+        if (guest) return "GsiBoot guest rootd";
         String probe = run("if [ -d /data/adb/ksu ] || command -v ksud >/dev/null 2>&1; then echo KernelSU; "
                 + "elif [ -d /data/adb/ap ] || command -v apd >/dev/null 2>&1; then echo APatch; "
                 + "elif command -v magisk >/dev/null 2>&1 || [ -d /data/adb/magisk ]; then echo Magisk; "
@@ -127,6 +134,7 @@ final class Root {
     /** Short label for the status hero; keeps long manager names readable. */
     static String shortBackend() {
         String b = backend();
+        if (b.contains("guest rootd")) return "guest rootd";
         if (b.contains("temporary")) return "temporary root";
         if (b.contains("KernelSU")) return "KernelSU";
         if (b.contains("APatch")) return "APatch";
@@ -146,14 +154,14 @@ final class Root {
 
     /** Starts a root process whose stdin we feed (used to stream big files into /data). */
     static Process open(String cmd) throws IOException {
-        if (usingTemp() && socketPresent()) {
+        if (socketPresent() && (guest || usingTemp())) {
             try {
                 return new SocketProcess(cmd);
             } catch (IOException ignored) {
                 // Stale socket: fall back to su below.
             }
         }
-        if (!METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
+        if (!guest && !METHOD_SU.equals(method) && !METHOD_AUTO.equals(method)) {
             throw new IOException("temporary root is not running");
         }
         return new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
@@ -178,6 +186,9 @@ final class Root {
 
     /** Copies the bundled scripts and the zygote launcher into STAGE. */
     static void installScripts(Context c, Log log) throws Exception {
+        // The guest is not a host. Its scripts are already in place and the host stage is
+        // not visible from inside the guest image.
+        if (guest) return;
         run("mkdir -p " + STAGE + "/overlays");
         for (String name : SCRIPTS) {
             try (InputStream in = c.getAssets().open(name)) {

@@ -1,6 +1,7 @@
 package com.gsiboot;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
@@ -16,9 +17,13 @@ import android.widget.TextView;
  * (see {@link Widgets}).
  */
 final class M3 {
+    static final String THEME_M3 = "m3", THEME_MIUIX = "miuix";
+
     final Context ctx;
     final float density;
     final boolean dark;
+    /** MIUI/HyperOS-flavoured theme (MiuiX) instead of Material 3 Expressive. */
+    final boolean miuix;
 
     int primary, onPrimary, primaryContainer, onPrimaryContainer;
     int secondaryContainer, onSecondaryContainer, tertiaryContainer, onTertiaryContainer;
@@ -63,10 +68,19 @@ final class M3 {
         ctx = c;
         density = c.getResources().getDisplayMetrics().density;
         dark = (c.getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES;
-        if (Build.VERSION.SDK_INT >= 31) dynamic(); else baseline();
-        error = dark ? 0xFFF2B8B5 : 0xFFB3261E;
-        errorContainer = dark ? 0xFF8C1D18 : 0xFFF9DEDC;
-        onErrorContainer = dark ? 0xFFF9DEDC : 0xFF410E0B;
+        SharedPreferences prefs = c.getSharedPreferences("gsiboot", Context.MODE_PRIVATE);
+        miuix = THEME_MIUIX.equals(prefs.getString("uiTheme", THEME_M3));
+        if (miuix) miui();
+        else if (Build.VERSION.SDK_INT >= 31) dynamic(); else baseline();
+        if (miuix) {
+            error = dark ? 0xFFFFB4AB : 0xFFBA1A1A;
+            errorContainer = dark ? 0xFF8C1D18 : 0xFFFFDAD6;
+            onErrorContainer = dark ? 0xFFFFDAD6 : 0xFF410002;
+        } else {
+            error = dark ? 0xFFF2B8B5 : 0xFFB3261E;
+            errorContainer = dark ? 0xFF8C1D18 : 0xFFF9DEDC;
+            onErrorContainer = dark ? 0xFFF9DEDC : 0xFF410E0B;
+        }
         containerLow = blend(surface, primary, dark ? 0.05f : 0.04f);
         container = blend(surface, primary, dark ? 0.08f : 0.07f);
         containerHigh = blend(surface, primary, dark ? 0.11f : 0.10f);
@@ -105,6 +119,23 @@ final class M3 {
         }
     }
 
+    /** HyperOS / MIUI palette: a single blue accent, cool near-white surfaces and flatter containers. */
+    private void miui() {
+        if (!dark) {
+            primary = 0xFF3482FF; onPrimary = 0xFFFFFFFF; primaryContainer = 0xFFEAF1FF; onPrimaryContainer = 0xFF0A2B5E;
+            secondaryContainer = 0xFFE9EEF6; onSecondaryContainer = 0xFF1C2733;
+            tertiaryContainer = 0xFFFFEAD6; onTertiaryContainer = 0xFF4A2600;
+            surface = 0xFFF7F8FA; onSurface = 0xFF1B1D21; onSurfaceVariant = 0xFF6B7280;
+            outline = 0xFFC8CDD4; outlineVariant = 0xFFE3E6EA;
+        } else {
+            primary = 0xFF6EA8FF; onPrimary = 0xFF001B3E; primaryContainer = 0xFF0F3D75; onPrimaryContainer = 0xFFD9E6FF;
+            secondaryContainer = 0xFF2A3038; onSecondaryContainer = 0xFFDDE3EA;
+            tertiaryContainer = 0xFF5A3A18; onTertiaryContainer = 0xFFFFDDBB;
+            surface = 0xFF101215; onSurface = 0xFFE6E8EB; onSurfaceVariant = 0xFFA6ADB6;
+            outline = 0xFF5A626C; outlineVariant = 0xFF333941;
+        }
+    }
+
     // ------------------------------------------------------------------ helpers
 
     int dp(float v) { return Math.round(v * density); }
@@ -118,12 +149,16 @@ final class M3 {
 
     static int alpha(int color, float a) { return (color & 0x00FFFFFF) | (Math.round(255 * a) << 24); }
 
-    Typeface tf(int weight) { return Typeface.create(Typeface.DEFAULT, weight, false); }
+    Typeface tf(int weight) {
+        if (miuix) return Typeface.create("sans-serif", Math.min(weight, 650));
+        return Typeface.create(Typeface.DEFAULT, weight, false);
+    }
 
     GradientDrawable shape(int color, float radiusDp) {
         GradientDrawable g = new GradientDrawable();
         g.setColor(color);
-        g.setCornerRadius(dp(radiusDp));
+        float r = miuix ? Math.max(8f, Math.min(radiusDp * 0.58f, 20f)) : radiusDp;
+        g.setCornerRadius(dp(r));
         return g;
     }
 
@@ -145,13 +180,13 @@ final class M3 {
     }
 
     /** Type scale (M3 Expressive leans on heavy weights for emphasis). */
-    TextView display(CharSequence s) { return text(s, 38, onSurface, 800); }
-    TextView headline(CharSequence s) { return text(s, 24, onSurface, 700); }
-    TextView title(CharSequence s) { return text(s, 17, onSurface, 650); }
+    TextView display(CharSequence s) { return text(s, miuix ? 34 : 38, onSurface, miuix ? 700 : 800); }
+    TextView headline(CharSequence s) { return text(s, miuix ? 22 : 24, onSurface, 700); }
+    TextView title(CharSequence s) { return text(s, miuix ? 16 : 17, onSurface, miuix ? 600 : 650); }
     TextView body(CharSequence s) { return text(s, 14, onSurfaceVariant, 400); }
     TextView label(CharSequence s) {
         TextView t = text(s, 12, onSurfaceVariant, 600);
-        t.setLetterSpacing(0.06f);
+        t.setLetterSpacing(miuix ? 0.02f : 0.06f);
         return t;
     }
 }

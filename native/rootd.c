@@ -52,6 +52,36 @@ struct output_job {
 };
 
 static int log_fd = -1;
+/* Guest mode: extra callers are accepted when their uid is listed in this file, or when
+ * they own the GsiBoot app data directory (the package manager assigns that uid at install
+ * time, after the daemon has already started). */
+static const char *allowlist_path;
+static const char *app_data_path;
+
+static int uid_listed(uid_t uid) {
+    if (!allowlist_path) return 0;
+    FILE *fp = fopen(allowlist_path, "r");
+    if (!fp) return 0;
+    char line[256];
+    int found = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char *end = NULL;
+        unsigned long value = strtoul(line, &end, 10);
+        if (end != line && value == (unsigned long)uid) { found = 1; break; }
+    }
+    fclose(fp);
+    return found;
+}
+
+static int caller_allowed(uid_t uid, uid_t allowed_uid) {
+    if (uid == 0 || uid == allowed_uid) return 1;
+    if (!allowlist_path) return 0;
+    if (app_data_path) {
+        struct stat st;
+        if (stat(app_data_path, &st) == 0 && st.st_uid == uid) return 1;
+    }
+    return uid_listed(uid);
+}
 
 static void log_line(const char *fmt, ...) {
     if (log_fd < 0) return;
@@ -142,7 +172,7 @@ static void serve(int client, uid_t allowed_uid) {
         log_line("[!] peer credential read failed errno=%d\n", errno);
         return;
     }
-    if (cred.uid != allowed_uid) {
+    if (!caller_allowed(cred.uid, allowed_uid)) {
         log_line("[!] rejected peer uid=%u pid=%d\n", (unsigned)cred.uid, (int)cred.pid);
         return;
     }
@@ -236,18 +266,23 @@ static void serve(int client, uid_t allowed_uid) {
 
 int main(int argc, char **argv) {
     if (argc < 4) {
-        fprintf(stderr, "usage: %s <socket> <allowed-uid> <log>\n", argv[0]);
+        fprintf(stderr, "usage: %s <socket> <allowed-uid|any> <log> [allowlist] [app-data-dir]\n", argv[0]);
         return 2;
     }
     const char *socket_path = argv[1];
     const char *log_path = argv[3];
     char *end = NULL;
-    unsigned long parsed_uid = strtoul(argv[2], &end, 10);
-    if (!end || *end || end == argv[2]) {
-        fprintf(stderr, "invalid uid: %s\n", argv[2]);
-        return 2;
+    uid_t allowed_uid = (uid_t)-1;
+    if (strcmp(argv[2], "any") != 0) {
+        unsigned long parsed_uid = strtoul(argv[2], &end, 10);
+        if (!end || *end || end == argv[2]) {
+            fprintf(stderr, "invalid uid: %s\n", argv[2]);
+            return 2;
+        }
+        allowed_uid = (uid_t)parsed_uid;
     }
-    uid_t allowed_uid = (uid_t)parsed_uid;
+    allowlist_path = argc > 4 ? argv[4] : NULL;
+    app_data_path = argc > 5 ? argv[5] : NULL;
 
     if (strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
         fprintf(stderr, "socket path too long\n");
@@ -262,7 +297,8 @@ int main(int argc, char **argv) {
 
     log_fd = open(log_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
     if (log_fd >= 0) fchmod(log_fd, 0644);
-    log_line("[*] rootd start pid=%d uid=%u socket=%s\n", (int)getpid(), (unsigned)allowed_uid, socket_path);
+    log_line("[*] rootd start pid=%d uid=%u socket=%s%s\n", (int)getpid(), (unsigned)allowed_uid, socket_path,
+             allowlist_path ? " (allowlist)" : "");
 
     int listener = socket(AF_UNIX, SOCK_STREAM, 0);
     if (listener < 0) {
@@ -279,8 +315,8 @@ int main(int argc, char **argv) {
         close(listener);
         return 1;
     }
-    chmod(socket_path, 0600);
-    if (chown(socket_path, allowed_uid, (gid_t)-1) != 0) {
+    chmod(socket_path, allowlist_path ? 0666 : 0600);
+    if (allowed_uid != (uid_t)-1 && chown(socket_path, allowed_uid, (gid_t)-1) != 0) {
         log_line("[!] chown socket failed errno=%d\n", errno);
     }
     if (listen(listener, 8) != 0) {
