@@ -501,6 +501,18 @@ if ov_on preinstall_apps && [ -d "$STAGE/preinstall" ]; then
     $BB chcon -R u:object_r:system_file:s0 "$DATA/preinstall_up" 2>/dev/null
 fi
 
+# Host apps (Boot page -> Host apps): APKs the user picked from the host are copied into
+# the guest's data as <pkg>/<apk> so gsi_switch.sh can install them with pm once the guest
+# package manager answers. Nothing is overlaid into the system image.
+if [ -s "$STAGE/hostapps.txt" ] && [ -d "$STAGE/hostapps" ]; then
+    rm -rf "$DATA/hostapps"
+    mkdir -p "$DATA/hostapps"
+    cp -rf "$STAGE/hostapps"/. "$DATA/hostapps"/ 2>/dev/null
+    cp -f "$STAGE/hostapps.txt" "$DATA/hostapps.txt" 2>/dev/null
+    chmod -R a+rX "$DATA/hostapps" 2>/dev/null
+    log "host_apps: staged $(ls "$DATA/hostapps" 2>/dev/null | wc -l) app package(s) for installation"
+fi
+
 # [overlay: nfc] Samsung's NFC service compares the stored "os_ver" preference with the guest's
 # Android version. It was never stored (the service crashes before saving), so every start
 # forced a chip firmware download that fails on the host-owned chip, and the service aborted

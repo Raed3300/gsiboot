@@ -32,9 +32,13 @@ Install via Obtainium: https://apps.obtainium.imranr.dev/redirect?r=obtainium://
 - **Nothing is flashed** — the guest is assembled from loop devices and temporary mounts, and a reboot always returns to the host.
 - **Private guest userdata** — apps, accounts and settings live in a separate image file.
 - **ext4 and EROFS** — system images are accepted plain, Android sparse, or inside `.xz`, `.gz`, `.zip`, `.tar` and `.7z` containers.
-- **Boot profiles** — save the image, userdata, fixes, root method, SELinux mode and timeouts together, then switch an entire guest configuration in one tap.
-- **Guest app with return and root** — the guest copy of GsiBoot has a **Return to host** button, a **Root** tab that grants or revokes root per guest app, and a standalone root daemon.
-- **Storage manager** — see images, userdata partitions and backups with size and date; create compressed userdata backups, restore or delete them, and clean unfinished transfers.
+- **Boot profiles and diagnostics** — save the image, userdata, fixes, root method, SELinux mode and timeouts together, then switch an entire guest configuration in one tap. The Boot page shows the last boot result, a plain explanation and advice for failures, and a history of recent attempts.
+- **Guest slots** — pair a system image with its own userdata partition, snapshot, rollback, clone, reset, export or import the whole setup.
+- **Safe return** — hold **Power + Volume Down for 5 seconds** inside the guest to return, or let GsiBoot return automatically on low battery, high temperature or a dead guest zygote.
+- **Guest app with return and root** — the guest copy of GsiBoot has a **Return to host** button, a **Root** tab that grants or revokes root per guest app with expiry choices, pending requests, an audit log and SELinux denials, and a standalone root daemon.
+- **Host apps** — choose installed host apps on the Boot page and their APKs are copied into the guest and installed when its package manager starts.
+- **Storage manager** — see images, userdata partitions and backups with per-slot usage; grow userdata, verify backups, find SHA-256 duplicates, auto-prune old unfinished transfers, and create, restore or delete compressed userdata backups.
+- **Download queue** — catalog downloads can be queued, paused, resumed together, cleared, cancelled, and limited to Wi-Fi.
 - **Custom patches** — enable only the fixes your GSI needs, save the selection as a patch profile, and export/import profiles as a file to share them.
 - **Automatic fallback** — if the guest does not come up in time, GsiBoot restores the host automatically.
 - **GSI catalog** — browse, search and download system images directly on the phone from the official gsi-sources list or your own `sources.json`, with mirrors, ETag caching and optional SHA-256 verification.
@@ -43,6 +47,7 @@ Install via Obtainium: https://apps.obtainium.imranr.dev/redirect?r=obtainium://
 - **Diagnostics** — copy or share the activity log, or export a zip with the log, kernel, root backend, image list and config.
 - **Two root modes** — use Magisk/KernelSU/APatch/`su`, or grant GsiBoot temporary root with the bundled LSPrivilege exploit. Choose the mode in Settings.
 - **Two looks** — choose **Material 3** or **MiuiX** in Settings. Material 3 follows wallpaper colours and expressive shapes; MiuiX uses the HyperOS blue accent and flatter cards.
+- **Languages** — English, Arabic (right-to-left layout), Italian, Polish, Chinese and Korean, selectable on the host and guest Settings pages.
 
 ## Demo
 
@@ -79,9 +84,11 @@ manager is installed, and root is gone after a reboot.
   reboot. Do not use temporary root as a daily driver.
 - GsiBoot downloads a static ARM64 BusyBox from the `busybox-static` project on
   first use. It supplies `losetup`, `nsenter`, `mke2fs` and the other applets the
-  guest scripts need when no KernelSU/APatch manager is installed. Without a
-  manager, `resetprop` is still unavailable, so some Android-version spoofing
-  fixes may be skipped.
+  guest scripts need when no KernelSU/APatch manager is installed.
+- The app also bundles a small `resetprop` built for the same temporary-root
+  shell. It edits the property area directly, so the guest sees the image's
+  Android version even without a root manager. When Magisk/KernelSU/APatch is
+  installed, the manager's own `resetprop` is still preferred.
 
 The temporary-root integration (`rootd` and the app-side handoff) is MIT
 licensed; see `LICENSE-MIT`. The native exploit backend is vendored from
@@ -149,6 +156,7 @@ The **Settings** page lets you:
 - Check for updates against the GitHub releases page (the app never downloads or
   installs an APK by itself) and replay the first-run setup guide.
 - Pick **Material 3** or **MiuiX** as the app theme.
+- Choose the interface language on host and guest: System language, English, Arabic (RTL), Italian, Polish, Chinese or Korean.
 - Turn **SELinux permissive** off to let the guest root daemon take
   `u:r:kernel:s0` and then raise SELinux to enforcing; on restores the host's
   original mode. Enforcing is opt-in: a guest without its own policy can lose
@@ -163,9 +171,22 @@ and partition size. **Last boot** is written automatically before every launch,
 and a profile is marked successful once the guest reaches its home screen.
 
 The **Library** page lists every image, userdata partition and backup with size
-and date. Select an entry to use it, create compressed userdata backups,
-restore or delete them, and use **Clean temp files** to remove `.part` files and
-the app cache.
+and date. Select an entry to use it, resize userdata offline, verify a backup
+archive, find duplicate files by SHA-256, create compressed backups, restore or
+delete them, and clean temp files. Old unfinished `.part` transfers are pruned
+automatically.
+
+## Guest slots and host apps
+
+**Guest slots** on the Boot page pair a system image with its own userdata
+partition and an optional snapshot. Create, activate, snapshot, roll back,
+clone, reset or delete a slot, or export/import a slot as a zip (metadata plus
+userdata). Auto-snapshot can save the active slot before boot.
+
+**Host apps** stages installed host APKs under
+`/data/local/tmp/gsiboot/hostapps`; `gsi_prepare.sh` copies them into the guest
+as `/data/hostapps`, and the guest package manager installs them once the UI is
+up. Use **Clear staged** to remove them from the next boot.
 
 ## Guest app
 
@@ -173,14 +194,19 @@ The same APK is installed inside the guest. It detects the guest session and
 shows a three-page UI:
 
 - **Guest** — session state and a **Return to host** button.
-- **Root** — the guest root daemon, per-app grants, a root test and its log.
-- **Settings** — theme, version, diagnostics and another return button.
+- **Root** — the guest root daemon, per-app grants with expiry (forever, 1 hour,
+  24 hours, 7 days, 30 days), pending requests with Allow/Deny, an audit log,
+  SELinux denials, a root test and the daemon log.
+- **Settings** — theme, language, version, diagnostics and another return button.
 
 The daemon starts before the guest zygote and listens on
 `/data/local/tmp/gsiboot-rootd.sock`. Grants live in
-`/data/local/tmp/gsiboot-rootd.allow`; a small `su` client is installed at
-`/system/xbin/su` unless the Magisk overlay is active. If the host option is off,
-SELinux is raised to enforcing after the daemon has taken `u:r:kernel:s0`.
+`/data/local/tmp/gsiboot-rootd.allow` with an optional expiry epoch; rejected
+peers are recorded in `gsiboot-rootd.requests` and `gsiboot-rootd.denials`,
+granted connections and commands are written to `gsiboot-rootd.audit`. A small
+`su` client is installed at `/system/xbin/su` unless the Magisk overlay is
+active. If the host option is off, SELinux is raised to enforcing after the
+daemon has taken `u:r:kernel:s0`.
 
 ## Build
 
@@ -192,9 +218,9 @@ The build looks for the SDK in `ANDROID_HOME`, falling back to the platform defa
 | macOS | `chmod +x build.sh && ./build.sh` | `~/Library/Android/sdk` |
 | Linux | `chmod +x build_linux.sh && ./build_linux.sh` | `~/Android/Sdk` |
 
-The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create `GsiBoot.apk` signed with the stable project key (`debug.keystore`, password `android`). This is the same key that signed 0.5, so 0.7 installs as an upgrade over an existing copy. The checked-in key is an identity, not a secret. Set `GSIBOOT_KEYSTORE`, `GSIBOOT_KEYSTORE_PASS` and `GSIBOOT_KEY_ALIAS` to sign with your own key. The build also writes `GsiBoot.apk.sha256` and refuses build-tools older than 35.
+The scripts compile the Java and ARM64 native code, package the runtime assets and app icon, and create `GsiBoot.apk` signed with the stable project key (`debug.keystore`, password `android`). This is the same key that signed 0.5–0.7, so 0.8 installs as an upgrade over an existing copy. The checked-in key is an identity, not a secret. Set `GSIBOOT_KEYSTORE`, `GSIBOOT_KEYSTORE_PASS` and `GSIBOOT_KEY_ALIAS` to sign with your own key. The build also writes `GsiBoot.apk.sha256` and refuses build-tools older than 35.
 
-Run `./test.sh` for the desktop tests (names, archive extraction and magic detection).
+Run `./test.sh` for the desktop tests (names, archive extraction, boot diagnostics, guest root/slots, download queue, host apps, storage helpers and localization/RTL).
 
 ## Custom patches
 
@@ -228,6 +254,27 @@ downloaded at runtime from
   The report includes the kernel, root backend, SELinux, image list and storage.
 
 ## Changelog
+
+### 0.8
+
+- Boot-failure diagnostics: last boot result, human-readable reason and advice,
+  and a rolling boot history on the Boot page.
+- Guest slots pairing a system image with userdata and snapshots (create,
+  activate, snapshot, rollback, clone, reset, export/import).
+- Return from the guest by holding Power + Volume Down for 5 seconds; automatic
+  return on low battery, overheating or guest zygote death.
+- Host app staging: choose host APKs on the Boot page and install them in the
+  guest after its UI starts.
+- Guest root expiry grants, pending root requests with Allow/Deny, command audit
+  log and SELinux denial capture. Practical enforcing mode with rootd in
+  `u:r:kernel:s0`.
+- Storage polish: resize/grow userdata, per-slot usage, backup verification,
+  SHA-256 duplicate detection and automatic pruning of old `.part` transfers.
+- Catalog download queue with pause/resume-all, clear/cancel and Wi-Fi-only.
+- Localization: English, Arabic (RTL), Italian, Polish, Chinese and Korean, with
+  a language picker on host and guest Settings.
+- Bundled static ARM64 `resetprop` fallback when no root manager provides one.
+- Animated project website with reduced-motion support.
 
 ### 0.7
 

@@ -25,9 +25,9 @@ final class Update {
         String latest = latest();
         String current = Diagnostics.version(c);
         if (newer(latest, current)) {
-            return "Update available: " + latest + " (you have " + current + ").\n\n" + RELEASES;
+            return L.f("Update available: %s (you have %s).\n\n%s", latest, current, RELEASES);
         }
-        return "GsiBoot is up to date (" + current + ").";
+        return L.f("GsiBoot is up to date (%s).", current);
     }
 
     static boolean newer(String latest, String current) {

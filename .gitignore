@@ -6,13 +6,17 @@
 /assets/apexinfo
 /assets/bpfpin
 /assets/gsiboot-rootd
+/assets/gsigesture
 /assets/gsisu
 /assets/libbinder_ndk_shim.so
 /assets/libgsiboot_compat.so
 /assets/netperm
 /assets/probe.dex
 /assets/renamesoname
+/assets/resetprop
 /assets/sphalprobe
 /assets/svckeep
 /assets/wdfeed
 /assets/zygote_exec
+
+.DS_Store

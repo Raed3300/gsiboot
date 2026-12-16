@@ -17,7 +17,7 @@ if ($LASTEXITCODE) { throw "aapt2 compile failed" }
 $ndk = Get-ChildItem "$sdk\ndk" -ErrorAction SilentlyContinue | Sort-Object Name -Descending | Select-Object -First 1
 if ($ndk) {
     $cc = "$($ndk.FullName)\toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android29-clang.cmd"
-    foreach ($tool in 'zygote_exec', 'apexinfo', 'renamesoname', 'wdfeed') {
+    foreach ($tool in 'zygote_exec', 'apexinfo', 'renamesoname', 'wdfeed', 'resetprop', 'gsigesture') {
         & $cc -static -O2 -o "$root\assets\$tool" "$root\native\$tool.c"
         if ($LASTEXITCODE) { throw "$tool build failed" }
     }

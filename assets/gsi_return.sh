@@ -13,6 +13,8 @@ fi
 log "1. stop guest and its supervisors"
 # The dead-man switch (gsi_switch.sh) would run this script again once the guest is gone.
 [ -f "$STAGE/deadman.pid" ] && kill -9 "$(cat "$STAGE/deadman.pid")" 2>/dev/null; rm -f "$STAGE/deadman.pid"
+pkill -9 -f gsigesture 2>/dev/null
+rm -f "$STAGE/return_request"
 for f in zygote_guard.pid takeover.pid; do
     [ -f "$STAGE/$f" ] && kill -9 "$(cat $STAGE/$f)" 2>/dev/null; rm -f "$STAGE/$f"
 done
@@ -449,5 +451,8 @@ if [ "$prev" = Enforcing ] || [ "$boot" = enforcing ] || { [ -z "$prev" ] && [ "
     setenforce 1 2>/dev/null && log "SELinux back to Enforcing"
 fi
 rm -f "$STAGE/selinux_prev"
+# The guard or the thermal monitor records the reason it returned first; when the user
+# simply asks for the host back there is no result for this attempt yet.
+record_boot_result returned host_return "returned to host"
 log "SELinux: $(getenforce 2>/dev/null)"
 log "done; if the screen stays black, hold power to reboot (nothing was flashed)"

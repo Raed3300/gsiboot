@@ -31,6 +31,12 @@ javac --release 8 -cp "$ANDROID_JAR:$ROOT/libs/*" -d "$OUT" \
     "$ROOT/src/com/gsiboot/ImageMeta.java" \
     "$ROOT/src/com/gsiboot/Sources.java" \
     "$ROOT/src/com/gsiboot/BootProfiles.java" \
-    "$ROOT/src/com/gsiboot/Storage.java"
+    "$ROOT/src/com/gsiboot/Storage.java" \
+    "$ROOT/src/com/gsiboot/BootDiag.java" \
+    "$ROOT/src/com/gsiboot/GuestRoot.java" \
+    "$ROOT/src/com/gsiboot/GuestSlots.java" \
+    "$ROOT/src/com/gsiboot/DownloadQueue.java" \
+    "$ROOT/src/com/gsiboot/HostApps.java" \
+    "$ROOT/src/com/gsiboot/L.java"
 
 java -cp "$OUT:$ANDROID_JAR:$ROOT/libs/*" com.gsiboot.DesktopTests

@@ -28,9 +28,39 @@ BB=$STAGE/busybox
 [ -x "$BB" ] || BB=$(which toybox 2>/dev/null)
 RP=$(which resetprop 2>/dev/null)
 [ -x "$RP" ] || RP=/data/adb/ksu/bin/resetprop
+# No manager: the app stages its own resetprop, which edits the property area
+# directly through the temporary-root shell (same interface for the scripts).
+[ -x "$RP" ] || RP=$STAGE/resetprop
 export BB RP STAGE ROOTFS DATA
 
 is_mounted() { grep -q " $1 " /proc/mounts 2>/dev/null; }
+
+# Records the outcome of the current boot attempt for the app's diagnostics page and
+# appends a compact line to the persistent boot history. The first result for an attempt
+# wins (a successful boot is not overwritten by the later return), unless force is 1.
+record_boot_result() {
+    _r=$1; _reason=$2; _detail=$3; _force=${4:-}
+    _stage=${STAGE:-/data/local/tmp/gsiboot}
+    _attempt=$(cat "$_stage/boot_attempt" 2>/dev/null)
+    [ -n "$_attempt" ] || _attempt=$(date +%s)
+    if [ -z "$_force" ] && [ -s "$_stage/boot_result_attempt" ]; then
+        case "$(cat "$_stage/boot_result_attempt" 2>/dev/null)" in
+            "$_attempt":*) return 0 ;;
+        esac
+    fi
+    _profile=$(sed -n 's/^BOOT_PROFILE=//p' "$_stage/config.env" 2>/dev/null | head -n 1)
+    _now=$(date +%s)
+    _clean=$(printf '%s' "$_detail" | tr '\n\r|' '   ')
+    printf 'result=%s\nreason=%s\ndetail=%s\nprofile=%s\nattempt=%s\ntime=%s\n' \
+        "$_r" "$_reason" "$_clean" "$_profile" "$_attempt" "$_now" > "$_stage/boot_result.env.tmp" &&
+        mv -f "$_stage/boot_result.env.tmp" "$_stage/boot_result.env"
+    printf '%s|%s|%s|%s|%s\n' "$_now" "$_r" "$_reason" "$_profile" "$_clean" >> "$_stage/boot_history.txt"
+    tail -n 100 "$_stage/boot_history.txt" > "$_stage/boot_history.tmp" 2>/dev/null &&
+        mv -f "$_stage/boot_history.tmp" "$_stage/boot_history.txt"
+    printf '%s:%s\n' "$_attempt" "$_reason" > "$_stage/boot_result_attempt"
+    chmod 644 "$_stage/boot_result.env" "$_stage/boot_history.txt" "$_stage/boot_result_attempt" 2>/dev/null
+}
+
 
 # fs_type_of <file> -> "ext4" or "erofs", from the superblock magic at offset 1024.
 # EROFS stores 0xE0F5E1E2 there; ext2/3/4 has its 0xEF53 magic at offset 1080.

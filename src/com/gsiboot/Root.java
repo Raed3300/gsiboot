@@ -27,7 +27,7 @@ final class Root {
     static final String TEMP_ROOT_DIR = "temp_root";
     static final String[] SCRIPTS = {
         "common.sh", "gsi_prepare.sh", "gsi_inner.sh", "gsi_switch.sh", "gsi_return.sh", "gsi_guard.sh", "art_tune.sh",
-        "guest_helpers.sh", "guest_magisk.sh", "guest_rootd.sh", "gsiboot-rootd", "gsisu", "zygote_exec", "apexinfo", "sphalprobe", "apexfake", "svckeep", "netperm", "bpfpin", "bpf_maps.txt", "fake_services.txt", "renamesoname", "wdfeed", "libbinder_ndk_shim.so", "libgsiboot_compat.so", "probe.dex"
+        "guest_helpers.sh", "guest_magisk.sh", "guest_rootd.sh", "gsiboot-rootd", "gsisu", "resetprop", "gsigesture", "zygote_exec", "apexinfo", "sphalprobe", "apexfake", "svckeep", "netperm", "bpfpin", "bpf_maps.txt", "fake_services.txt", "renamesoname", "wdfeed", "libbinder_ndk_shim.so", "libgsiboot_compat.so", "probe.dex"
     };
 
     interface Log { void line(String s); }
@@ -169,7 +169,7 @@ final class Root {
 
     /** Streams {@code in} into a root-owned file, returning root's output. */
     static String pipeTo(InputStream in, String destPath) throws Exception {
-        Process p = open("cat > '" + destPath + "'");
+        Process p = open("cat > '" + destPath.replace("'", "'\\''") + "'");
         try (OutputStream out = p.getOutputStream()) {
             byte[] buf = new byte[1 << 20];
             int n;
@@ -182,6 +182,18 @@ final class Root {
         }
         p.waitFor();
         return sb.toString().trim();
+    }
+
+    /** Copies a root-owned file into an ordinary output stream (slot export). */
+    static void readTo(String path, OutputStream out) throws Exception {
+        String safe = path.replace("'", "'\\''");
+        Process p = open("cat '" + safe + "'");
+        try (InputStream in = p.getInputStream()) {
+            byte[] buf = new byte[1 << 16];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        p.waitFor();
     }
 
     /** Copies the bundled scripts and the zygote launcher into STAGE. */

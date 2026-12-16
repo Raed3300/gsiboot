@@ -8,6 +8,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.util.TypedValue;
+import android.view.View;
 import android.widget.TextView;
 
 /**
@@ -170,7 +171,8 @@ final class M3 {
 
     TextView text(CharSequence s, float sp, int color, int weight) {
         TextView t = new TextView(ctx);
-        t.setText(s);
+        t.setText(L.t(s));
+        if (L.rtl()) t.setTextDirection(View.TEXT_DIRECTION_RTL);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
         t.setTextColor(color);
         t.setTypeface(tf(weight));

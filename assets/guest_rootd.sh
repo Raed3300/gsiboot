@@ -8,6 +8,9 @@ BIN=$D/gsiboot-rootd
 SOCK=$D/gsiboot-rootd.sock
 LOG=$D/gsiboot-rootd.log
 ALLOW=$D/gsiboot-rootd.allow
+AUDIT=$D/gsiboot-rootd.audit
+REQUESTS=$D/gsiboot-rootd.requests
+DENIALS=$D/gsiboot-rootd.denials
 APPDATA=/data/user/0/com.gsiboot
 
 log() { echo "[rootd] $*"; echo "[rootd] $*" >> "$LOG"; }
@@ -15,13 +18,15 @@ log() { echo "[rootd] $*"; echo "[rootd] $*" >> "$LOG"; }
 [ -x "$BIN" ] || { log "no $BIN; guest root disabled"; exit 0; }
 mkdir -p "$D" 2>/dev/null
 [ -f "$ALLOW" ] || : > "$ALLOW"
-chmod 666 "$ALLOW" 2>/dev/null
+: > "$AUDIT"; : > "$REQUESTS"; : > "$DENIALS"
+chmod 666 "$ALLOW" "$AUDIT" "$REQUESTS" "$DENIALS" 2>/dev/null
 rm -f "$SOCK"
 : > "$LOG"
+chmod 644 "$LOG" 2>/dev/null
 
 # `any` lets rootd derive the GsiBoot app uid from its data directory: the package manager
 # assigns that uid at install time, after this daemon has already started.
-"$BIN" "$SOCK" any "$LOG" "$ALLOW" "$APPDATA" </dev/null >/dev/null 2>&1 &
+"$BIN" "$SOCK" any "$LOG" "$ALLOW" "$APPDATA" "$REQUESTS" "$AUDIT" "$DENIALS" </dev/null >/dev/null 2>&1 &
 PID=$!
 echo "$PID" > "$D/gsiboot-rootd.pid"
 
@@ -68,18 +73,31 @@ else
     log "WARNING: SELinux could not be set permissive; the daemon stays in $(cat "/proc/$PID/attr/current" 2>/dev/null)"
 fi
 
+# Record live SELinux denials so the Root page can explain what enforcing blocked.
+capture_denials() {
+    {
+        dmesg 2>/dev/null | grep -E 'avc: *denied' | tail -n 120
+        logcat -d -b main -b system 2>/dev/null | grep -E 'avc: *denied' | tail -n 120
+    } >> "$DENIALS" 2>/dev/null
+    chmod 666 "$DENIALS" 2>/dev/null
+}
+
 # The host setting decides the final mode. Permissive is the default because a guest
 # without its own policy cannot pass every check; enforcing is offered for users who want it.
 if [ "${SELINUX_PERMISSIVE:-1}" = 1 ]; then
     log "SELinux permissive (host setting)"
 elif [ "$KERNEL_DOMAIN" = 1 ]; then
-    if setenforce 1 2>/dev/null; then
-        log "SELinux enforcing"
+    if setenforce 1 2>/dev/null && [ "$(getenforce 2>/dev/null)" = "Enforcing" ]; then
+        log "SELinux enforcing (rootd in kernel domain; denials recorded in $DENIALS)"
+        sleep 1
+        capture_denials
     else
         log "WARNING: setenforce 1 was refused; SELinux is $(getenforce 2>/dev/null)"
+        capture_denials
     fi
 else
     # Enforcing without the daemon in the kernel domain would lock the guest app out of
     # every root action, so keep the session usable and say why.
     log "SELinux left permissive: the enforcing request needs the kernel domain transition"
+    capture_denials
 fi

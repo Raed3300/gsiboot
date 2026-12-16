@@ -164,7 +164,8 @@ final class Widgets {
             if (stroke != 0) fill.setStroke(m.dp(1), stroke);
             mask.setColor(0xFF000000);
             setBackground(new RippleDrawable(ColorStateList.valueOf(M3.alpha(fg, 0.16f)), fill, mask));
-            setText(label);
+            setText(L.t(label));
+            if (L.rtl()) setTextDirection(android.view.View.TEXT_DIRECTION_RTL);
             setTextColor(fg);
             setTypeface(m.tf(style == FILLED ? 700 : 600));
             setTextSize(style == FILLED ? (miuix ? 15 : 16) : 14);

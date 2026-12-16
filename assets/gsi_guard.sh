@@ -7,13 +7,32 @@
 # escapes broke the whole loop: the guard silently never ran, a dead guest left the host
 # down, and a healthy boot was returned early.
 STAGE=/data/local/tmp/gsiboot
+. "$STAGE/common.sh"
 BOOT_TIMEOUT=${BOOT_TIMEOUT:-900}
 echo $$ > "$STAGE/deadman.pid"
 i=0
 miss=0
 zg_seen=0
 zg_miss=0
+lowcount=0
+GESTURE_PID=""
+reason=""
+detail=""
+result="failed"
+# Power + Volume Down held for 5 s asks for the host back at any time in the session.
+rm -f "$STAGE/return_request"
+if [ -x "$STAGE/gsigesture" ]; then
+    "$STAGE/gsigesture" "$STAGE/return_request" $$ </dev/null >>"$STAGE/guard.log" 2>&1 &
+    GESTURE_PID=$!
+fi
 while true; do
+    if [ -f "$STAGE/return_request" ]; then
+        reason="gesture"
+        detail=$(tr '\n' ' ' < "$STAGE/return_request" 2>/dev/null)
+        result="returned"
+        echo "$(date) return gesture requested ($detail), reverting" >> "$STAGE/guard.log"
+        break
+    fi
     P=$(cat "$STAGE/takeover.pid" 2>/dev/null)
     STATE=""
     [ -n "$P" ] && STATE=$(awk '{print $3}' "/proc/$P/stat" 2>/dev/null)
@@ -37,6 +56,8 @@ while true; do
     fi
     if [ "$miss" -ge 3 ]; then
         echo "$(date) guest launcher exited, reverting (pid '$P' state '$STATE')" >> "$STAGE/guard.log"
+        reason="guest_exited"; result="failed"
+        detail="guest launcher exited (pid '$P' state '$STATE')"
         break
     fi
     # The guest's zygote is what everything else hangs off. When it died, the guest's
@@ -114,6 +135,7 @@ while true; do
         # guest is really gone.
         if [ "$zg_miss" -ge 10 ]; then
             echo "$(date) guest zygote is gone (system_server would spin), reverting" >> "$STAGE/guard.log"
+            reason="zygote_died"; result="failed"; detail="guest zygote disappeared"
             # Forensics while the wreck is still visible: the kill itself leaves no userspace
             # trace, so keep what the kernel and logd say at this instant.
             mkdir -p "$STAGE/persist" 2>/dev/null
@@ -126,7 +148,27 @@ while true; do
     fi
     if [ ! -f "$STAGE/guest_up" ] && [ "$i" -ge "$BOOT_TIMEOUT" ]; then
         echo "$(date) no window manager after ${i}s, reverting" >> "$STAGE/guard.log"
+        reason="boot_timeout"; result="failed"
+        detail="no window manager after ${i}s (timeout ${BOOT_TIMEOUT}s)"
         break
+    fi
+    # Low battery: do not keep the host framework down until the phone dies. Three
+    # consecutive readings below 5 % while discharging return the host to protect it.
+    if [ "$i" -ge 60 ] && [ $((i % 6)) -eq 0 ]; then
+        cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+        bst=$(cat /sys/class/power_supply/battery/status 2>/dev/null)
+        if [ -n "$cap" ] && [ "$cap" -le 5 ] 2>/dev/null && [ "$bst" != Charging ] && [ "$bst" != Full ]; then
+            lowcount=$((lowcount + 1))
+            echo "$(date +%T) low battery $lowcount/3: capacity=$cap% status=$bst" >> "$STAGE/guard.log"
+            if [ "$lowcount" -ge 3 ]; then
+                reason="low_battery"; result="returned"
+                detail="battery at ${cap}% ($bst)"
+                echo "$(date) battery too low ($cap%), reverting to protect the phone" >> "$STAGE/guard.log"
+                break
+            fi
+        else
+            lowcount=0
+        fi
     fi
     # Heat guard. A guest stuck in a crash loop (a HyperOS image on this phone kept the GPU at 68 C and the CPU busy for half an hour)
     # heats the phone without anyone noticing, and the only way out was a hard reboot. When the battery is above 44 C, or any CPU/GPU
@@ -145,6 +187,7 @@ while true; do
         if [ -n "$hot" ]; then hotcount=$((${hotcount:-0} + 1)); echo "$(date +%T) hot reading $hotcount/5: $hot" >> "$STAGE/guard.log"; else hotcount=0; fi
         if [ "${hotcount:-0}" -ge 5 ]; then
             echo "$(date) too hot for about 45 s ($hot), reverting to protect the phone" >> "$STAGE/guard.log"
+            reason="overheat"; result="returned"; detail="too hot for 45s: $hot"
             break
         fi
     fi
@@ -152,4 +195,8 @@ while true; do
     i=$((i + 3))
 done
 rm -f "$STAGE/deadman.pid"
+[ -n "$GESTURE_PID" ] && kill -9 "$GESTURE_PID" 2>/dev/null
+rm -f "$STAGE/return_request"
+[ -n "$reason" ] || { reason="guest_exited"; result="failed"; detail="guard loop ended"; }
+record_boot_result "$result" "$reason" "$detail"
 /system/bin/sh "$STAGE/gsi_return.sh" >> "$STAGE/guard.log" 2>&1

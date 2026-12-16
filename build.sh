@@ -46,13 +46,14 @@ if [ -n "$NDK" ]; then
     fi
     if [ -x "$CC" ]; then
         echo "Building native components with NDK..."
-        for tool in zygote_exec apexinfo renamesoname wdfeed; do
+        for tool in zygote_exec apexinfo renamesoname wdfeed resetprop; do
             "$CC" -static -O2 -o "$ROOT/assets/$tool" "$ROOT/native/$tool.c"
         done
         # The guest has no GsiBoot app process to host the daemon: ship a standalone
         # executable plus the tiny su client that talks to it.
         "$CC" -static -O2 -pthread -o "$ROOT/assets/gsiboot-rootd" "$ROOT/native/rootd.c"
         "$CC" -static -O2 -o "$ROOT/assets/gsisu" "$ROOT/native/gsisu.c"
+        "$CC" -static -O2 -o "$ROOT/assets/gsigesture" "$ROOT/native/gsigesture.c"
 
         STUB_DIR="$OUT/stub"
         mkdir -p "$STUB_DIR"

@@ -16,8 +16,13 @@ import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.text.Editable;
@@ -36,6 +41,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedInputStream;
 import java.io.BufferedReader;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.FilterOutputStream;
@@ -51,6 +57,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 import com.gsiboot.Widgets.Icon;
 import com.gsiboot.Widgets.M3Switch;
@@ -58,7 +67,8 @@ import com.gsiboot.Widgets.MorphButton;
 
 public class MainActivity extends Activity {
     private static final int PICK_SYSTEM = 1, PICK_OVERLAY = 2, PICK_EXPORT = 3, PICK_IMPORT = 4,
-            PICK_SOURCES = 5, PICK_DIAGNOSTICS = 6, PICK_BACKUP_IMPORT = 7;
+            PICK_SOURCES = 5, PICK_DIAGNOSTICS = 6, PICK_BACKUP_IMPORT = 7, PICK_SLOT_IMPORT = 8,
+            PICK_SLOT_EXPORT = 9;
     private static final String S = Root.STAGE;
     private static final int PAGES = 5;
     private static final int GUEST_PAGES = 3;
@@ -94,6 +104,13 @@ public class MainActivity extends Activity {
     // Boot profiles
     private Picker bootProfilePick;
     private TextView bootProfileStatus;
+    private TextView bootResultView, bootHistoryView;
+    private LinearLayout slotsBox;
+    private TextView slotsUsageView, hostAppsStatus;
+    private M3Switch autoSnapshot;
+    private Picker slotPick;
+    private M3Switch autoPrune;
+    private Picker languagePick;
 
     // Catalog page
     private LinearLayout catalogList, catalogSources;
@@ -104,6 +121,11 @@ public class MainActivity extends Activity {
     private String catalogQuery = "";
     private boolean catalogVerifiedOnly;
     private boolean downloadRunning;
+    private LinearLayout queueBox;
+    private TextView queueStatus;
+    private M3Switch queueWifiOnly;
+    private boolean queueUiLock;
+    private ConnectivityManager.NetworkCallback networkCallback;
 
     // Settings page
     private Picker rootPick;
@@ -124,9 +146,10 @@ public class MainActivity extends Activity {
     private Widgets.NavBar guestNav;
     private int guestPage = -1;
     private TextView guestStatus, guestRootStatus, guestRootHint;
-    private LinearLayout guestApps;
+    private LinearLayout guestApps, guestRequests, guestAudit, guestDenials;
     private M3Switch guestShowSystem, guestTheme;
     private boolean guestAppsLoading;
+    private String slotExportName;
 
     // Fixes page: overlay library (assets/overlay_library.txt): fix id -> switch, and the one-tap bundles.
     private final Map<String, M3Switch> fixBoxes = new LinkedHashMap<>();
@@ -145,9 +168,14 @@ public class MainActivity extends Activity {
     private Uri pendingOverlay;
     private volatile boolean busy;
 
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(L.localized(base));
+    }
+
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        L.set(this);
         prefs = getSharedPreferences("gsiboot", MODE_PRIVATE);
         guest = GuestMode.isGuest(this);
         Root.init(this);
@@ -160,9 +188,13 @@ public class MainActivity extends Activity {
         } else {
             buildUi();
             registerDownloadReceiver();
+            registerNetworkWatcher();
             requestNotificationPermission();
             refresh();
             checkBootResult();
+            loadBootDiag();
+            refreshHostApps();
+            refreshQueueUi();
             if (!prefs.getBoolean("onboarded", false)) maybeOnboard();
         }
     }
@@ -171,6 +203,10 @@ public class MainActivity extends Activity {
         if (downloadReceiver != null) {
             try { unregisterReceiver(downloadReceiver); } catch (Exception ignored) {}
             downloadReceiver = null;
+        }
+        if (networkCallback != null) {
+            try { ((ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE)).unregisterNetworkCallback(networkCallback); } catch (Exception ignored) {}
+            networkCallback = null;
         }
         super.onDestroy();
     }
@@ -189,15 +225,33 @@ public class MainActivity extends Activity {
                 String text = intent.getStringExtra(DownloadService.EXTRA_TEXT);
                 if (text != null) log(text);
                 if (DownloadService.STATE_PROGRESS.equals(state)) {
-                    if (catalogStatus != null) catalogStatus.setText(text);
+                    downloadRunning = true;
+                    if (catalogStatus != null) setText(catalogStatus, text);
+                    refreshQueueUi();
+                } else if (DownloadService.STATE_QUEUED.equals(state)) {
+                    if (text != null) toast(text);
+                    refreshQueueUi();
+                } else if (DownloadService.STATE_WAITING.equals(state)) {
+                    downloadRunning = false;
+                    if (catalogStatus != null) setText(catalogStatus, text);
+                    refreshQueueUi();
+                } else if (DownloadService.STATE_PAUSED.equals(state)) {
+                    downloadRunning = false;
+                    if (text != null) toast(text);
+                    refreshQueueUi();
                 } else if (DownloadService.STATE_DONE.equals(state)) {
                     downloadRunning = false;
                     toast(text == null ? "Download complete" : text);
                     loadCatalog();
+                    refreshQueueUi();
+                    renderCatalog();
                     refresh();
-                } else {
+                } else if (DownloadService.STATE_CANCELLED.equals(state)
+                        || DownloadService.STATE_ERROR.equals(state)) {
                     downloadRunning = false;
                     toast(text == null ? state : text);
+                    refreshQueueUi();
+                    renderCatalog();
                     refresh();
                 }
             }
@@ -205,6 +259,26 @@ public class MainActivity extends Activity {
         IntentFilter filter = new IntentFilter(DownloadService.ACTION_UPDATE);
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(downloadReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
         else registerReceiver(downloadReceiver, filter);
+    }
+
+    private void registerNetworkWatcher() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null || networkCallback != null) return;
+            networkCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network network) {
+                    runOnUiThread(() -> {
+                        if (!prefs.getBoolean(DownloadQueue.PAUSED_KEY, false)) DownloadService.pump(MainActivity.this);
+                        refreshQueueUi();
+                    });
+                }
+                @Override public void onLost(Network network) {
+                    runOnUiThread(MainActivity.this::refreshQueueUi);
+                }
+            };
+            cm.registerDefaultNetworkCallback(networkCallback);
+        } catch (Exception ignored) {
+        }
     }
 
     // ------------------------------------------------------------------ small builders
@@ -260,7 +334,7 @@ public class MainActivity extends Activity {
     private EditText field(String text, int inputType, int widthDp) {
         EditText e = new EditText(this);
         e.setInputType(inputType);
-        e.setText(text);
+        setText(e, text);
         e.setSingleLine(true);
         e.setTextSize(16);
         e.setTypeface(m.tf(500));
@@ -287,7 +361,51 @@ public class MainActivity extends Activity {
         return row;
     }
 
-    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    private void toast(String s) { Toast.makeText(this, L.t(s), Toast.LENGTH_SHORT).show(); }
+
+    private void toastf(String pattern, Object... args) {
+        Toast.makeText(this, L.f(pattern, args), Toast.LENGTH_SHORT).show();
+    }
+
+    /** Sets a label and localizes it; direct setText calls bypass M3.text. */
+    private void setText(TextView v, CharSequence s) {
+        if (v == null) return;
+        v.setText(L.t(s));
+        if (L.rtl()) v.setTextDirection(View.TEXT_DIRECTION_RTL);
+    }
+
+    private void setHint(EditText e, String s) {
+        if (e == null) return;
+        e.setHint(L.t(s));
+        if (L.rtl()) e.setTextDirection(View.TEXT_DIRECTION_RTL);
+    }
+
+    /** Language chooser used on host and guest Settings. */
+    private View languageCard() {
+        LinearLayout c = vertical();
+        c.addView(section("Language"), lp(-2, -2, 24));
+        LinearLayout lc = card(m.containerLow, 28, 18);
+        languagePick = new Picker("Language", this::applyLanguagePick);
+        languagePick.set(Arrays.asList(L.NAMES), L.name(L.isSystem() ? L.SYSTEM : L.tag()));
+        lc.addView(languagePick.view, new LinearLayout.LayoutParams(-1, -2));
+        lc.addView(m.body("Choose the language for GsiBoot. Arabic lays the interface out right to left. "
+                + "System language follows the phone."), lp(-1, -2, 12));
+        c.addView(lc, lp(-1, -2, 10));
+        return c;
+    }
+
+    private void applyLanguagePick() {
+        if (languagePick == null) return;
+        String label = languagePick.get();
+        for (int i = 0; i < L.NAMES.length; i++) {
+            if (L.NAMES[i].equals(label)) {
+                prefs.edit().putString("uiLang", L.TAGS[i]).apply();
+                toast("Language saved");
+                recreate();
+                return;
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ dialogs (M3: 28 dp container, text buttons)
 
@@ -295,6 +413,7 @@ public class MainActivity extends Activity {
         final Dialog d = new Dialog(this);
         d.requestWindowFeature(Window.FEATURE_NO_TITLE);
         LinearLayout box = vertical();
+        box.setLayoutDirection(L.rtl() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         box.setBackground(m.shape(m.containerHigh, 28));
         box.setPadding(m.dp(24), m.dp(24), m.dp(24), m.dp(16));
         if (title != null) box.addView(m.text(title, 24, m.onSurface, 700));
@@ -338,6 +457,22 @@ public class MainActivity extends Activity {
             String n = clean(e.getText().toString());
             if (!n.isEmpty()) cb.got(n);
         }, "Cancel");
+    }
+
+    private interface IntCb { void got(int value); }
+
+    private void askGrowGb(String name) {
+        if (name == null || name.isEmpty()) { toast("Select a userdata partition first"); return; }
+        EditText e = field("4", InputType.TYPE_CLASS_NUMBER, 0);
+        e.setSelectAllOnFocus(true);
+        dialog("Grow by (GB)", L.f("Resize userdata '%s' offline. The guest must be returned to the host first.", name),
+                e, "Resize", () -> {
+                    int gb;
+                    try { gb = Integer.parseInt(e.getText().toString().trim()); }
+                    catch (NumberFormatException ex) { toast("Enter a whole number of gigabytes"); return; }
+                    if (gb <= 0) { toast("Enter a positive number"); return; }
+                    task("resize userdata", () -> resizeUserdata(name, gb));
+                }, "Cancel");
     }
 
     private static String clean(String n) {
@@ -392,7 +527,7 @@ public class MainActivity extends Activity {
 
         private void show(int unused) {
             String g = get();
-            value.setText(g.isEmpty() ? "None yet" : g);
+            setText(value, g.isEmpty() ? "None yet" : g);
             value.setTextColor(g.isEmpty() ? m.onSurfaceVariant : m.onSurface);
         }
 
@@ -440,6 +575,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = vertical();
         root.setBackgroundColor(m.surface);
+        root.setLayoutDirection(L.rtl() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
 
         FrameLayout pages = new FrameLayout(this);
         View[] built = {buildBootPage(), buildLibraryPage(), buildCatalogPage(), buildFixesPage(), buildSettingsPage()};
@@ -590,6 +726,8 @@ public class MainActivity extends Activity {
         opt.addView(switchRow("SELinux permissive", "On: permissive for the whole session. Off: rootd takes "
                 + "u:r:kernel:s0 and SELinux switches to enforcing after it starts. Enforcing can block guest apps; "
                 + "if the guest does not boot, return to the host and turn it back on.", permissive), lp(-1, -2, 18));
+        opt.addView(m.body("Return gesture: hold Power + Volume Down for 5 seconds. The guest also returns "
+                + "automatically on low battery, overheating, or if its zygote dies."), lp(-1, -2, 12));
         LinearLayout to = new LinearLayout(this);
         to.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout tc = vertical();
@@ -636,7 +774,7 @@ public class MainActivity extends Activity {
         bpRow.addView(btn("Delete", Widgets.DANGER, null, v -> {
             String n = bootProfilePick.get();
             if (n.isEmpty()) return;
-            confirm("Delete the boot profile \"" + n + "\"? Images and userdata are kept.", () -> {
+            confirm(L.f("Delete the boot profile \"%s\"? Images and userdata are kept.", n), () -> {
                 BootProfiles.remove(this, n);
                 reloadBootProfiles();
                 updateBootProfileStatus();
@@ -646,6 +784,84 @@ public class MainActivity extends Activity {
         bp.addView(m.body("The last boot is saved automatically as \"Last boot\". A successful boot "
                 + "is marked when the guest reaches its home screen."), lp(-1, -2, 8));
         c.addView(bp, lp(-1, -2, 10));
+
+        // Boot diagnostics and history
+        c.addView(section("Boot history"), lp(-2, -2, 26));
+        LinearLayout bd = card(m.containerLow, 28, 18);
+        bootResultView = m.body("No boot result yet");
+        bootResultView.setTextSize(13);
+        bd.addView(bootResultView);
+        Widgets.Flow bdRow = new Widgets.Flow(this, m.dp(8));
+        bdRow.addView(btn("Refresh", Widgets.TONAL, null, v -> loadBootDiag()), new ViewGroupLP(m.dp(46)));
+        bdRow.addView(btn("Boot logs", Widgets.TEXT, null, v -> task("logs", () -> {
+            for (String f : new String[] {"boot_result.env", "boot_history.txt"}) {
+                log("--- " + f);
+                log(Root.run("cat " + S + "/" + f + " 2>/dev/null"));
+            }
+        })), new ViewGroupLP(m.dp(46)));
+        bd.addView(bdRow, lp(-1, -2, 12));
+        bd.addView(m.body("Recent attempts"), lp(-1, -2, 10));
+        bootHistoryView = m.body("");
+        bootHistoryView.setTextSize(12);
+        bd.addView(bootHistoryView, lp(-1, -2, 4));
+        c.addView(bd, lp(-1, -2, 10));
+
+        // Guest slots: named image + userdata setups with snapshots
+        c.addView(section("Guest slots"), lp(-2, -2, 26));
+        LinearLayout sl = card(m.containerLow, 28, 18);
+        sl.addView(m.body("A slot pairs a system image with its own userdata and optional snapshot. "
+                + "Activating a slot switches the whole guest setup."));
+        slotPick = new Picker("Guest slot", () -> {
+            String name = slotPick == null ? "" : slotPick.get();
+            prefs.edit().putString("slotSelected", name).apply();
+        });
+        sl.addView(slotPick.view, lp(-1, -2, 12));
+        slotsBox = vertical();
+        sl.addView(slotsBox, lp(-1, -2, 6));
+        slotsUsageView = m.body("");
+        slotsUsageView.setTextSize(12);
+        sl.addView(slotsUsageView, lp(-1, -2, 6));
+        Widgets.Flow sf = new Widgets.Flow(this, m.dp(8));
+        sf.addView(btn("Create slot", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> ask("New slot name", "slot" + (slotCount() + 1),
+                n -> task("create slot", () -> createSlot(n)))), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Activate slot", Widgets.TONAL, null, v -> task("activate slot", () -> activateSlot(selectedSlotName()))),
+                new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Snapshot", Widgets.TEXT, null, v -> task("slot snapshot", () -> snapshotSlot(selectedSlotName()))),
+                new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Rollback", Widgets.TEXT, null, v -> confirm("Restore the snapshot over this slot's userdata?",
+                () -> task("slot rollback", () -> rollbackSlot(selectedSlotName())))), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Clone…", Widgets.TEXT, null, v -> ask("Name for the cloned slot", selectedSlotName() + "-copy",
+                n -> task("clone slot", () -> cloneSlot(selectedSlotName(), n)))), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Reset", Widgets.DANGER, null, v -> confirm("Erase this slot's userdata and snapshot?",
+                () -> task("reset slot", () -> resetSlot(selectedSlotName())))), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Delete", Widgets.DANGER, null, v -> confirm("Delete this slot, its userdata and its snapshot?",
+                () -> task("delete slot", () -> deleteSlot(selectedSlotName())))), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Export slot…", Widgets.TEXT, null, v -> beginSlotExport()), new ViewGroupLP(m.dp(46)));
+        sf.addView(btn("Import slot…", Widgets.TEXT, null, v -> pick(PICK_SLOT_IMPORT)), new ViewGroupLP(m.dp(46)));
+        sl.addView(sf, lp(-1, -2, 10));
+        autoSnapshot = new M3Switch(m);
+        autoSnapshot.setChecked(prefs.getBoolean("autoSnapshot", false));
+        autoSnapshot.setListener((sw, on) -> prefs.edit().putBoolean("autoSnapshot", on).apply());
+        sl.addView(switchRow("Auto-snapshot before boot", "Save a snapshot of the active slot before booting", autoSnapshot),
+                lp(-1, -2, 10));
+        c.addView(sl, lp(-1, -2, 10));
+
+        // Host apps: stage host APKs so the guest installs them on first boot
+        c.addView(section("Host apps"), lp(-2, -2, 26));
+        LinearLayout ha = card(m.containerLow, 28, 18);
+        ha.addView(m.body("Pick installed host apps to copy into the guest at boot. Their APKs are staged "
+                + "on the host and installed by the guest package manager once it starts."));
+        hostAppsStatus = m.body("No apps staged");
+        hostAppsStatus.setTextSize(13);
+        ha.addView(hostAppsStatus, lp(-1, -2, 10));
+        Widgets.Flow haRow = new Widgets.Flow(this, m.dp(8));
+        haRow.addView(btn("Choose apps…", Widgets.TONAL, new Icon(Icon.PLUS, 0), v -> showHostAppsChooser()),
+                new ViewGroupLP(m.dp(46)));
+        haRow.addView(btn("Refresh", Widgets.TEXT, null, v -> refreshHostApps()), new ViewGroupLP(m.dp(46)));
+        haRow.addView(btn("Clear staged", Widgets.DANGER, null, v -> confirm("Remove all staged host apps?",
+                () -> task("clear host apps", () -> { clearHostApps(); }))), new ViewGroupLP(m.dp(46)));
+        ha.addView(haRow, lp(-1, -2, 12));
+        c.addView(ha, lp(-1, -2, 10));
 
         // Activity log
         c.addView(section("Activity"), lp(-2, -2, 26));
@@ -663,7 +879,7 @@ public class MainActivity extends Activity {
         }), new ViewGroupLP(m.dp(40)));
         logActions.addView(btn("Share", Widgets.TEXT, null, v -> shareLog()), new ViewGroupLP(m.dp(40)));
         logActions.addView(btn("Diagnostics", Widgets.TEXT, null, v -> exportDiagnostics()), new ViewGroupLP(m.dp(40)));
-        logActions.addView(btn("Clear", Widgets.TEXT, null, v -> { logView.setText(""); history.setLength(0); }), new ViewGroupLP(m.dp(40)));
+        logActions.addView(btn("Clear", Widgets.TEXT, null, v -> { setText(logView, ""); history.setLength(0); }), new ViewGroupLP(m.dp(40)));
         c.addView(logActions, lp(-1, -2, 6));
 
         logView = new TextView(this);
@@ -673,12 +889,576 @@ public class MainActivity extends Activity {
         logView.setTextIsSelectable(true);
         logView.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
         logView.setContentDescription("Activity log");
-        logView.setText("");
+        setText(logView, "");
         logScroll = new ScrollView(this);
         logScroll.setBackground(m.shape(m.containerLow, 24));
         logScroll.addView(logView);
         c.addView(logScroll, lp(-1, m.dp(240), 10));
         return c;
+    }
+
+
+    // ------------------------------------------------------------------ boot diagnostics, slots, host apps
+
+    private void loadBootDiag() {
+        new Thread(() -> {
+            String env = Root.run("cat " + S + "/boot_result.env 2>/dev/null");
+            String hist = Root.run("cat " + S + "/boot_history.txt 2>/dev/null");
+            final String summary = bootResultSummary(BootDiag.parse(env));
+            final String history = bootHistorySummary(hist);
+            runOnUiThread(() -> {
+                setText(bootResultView, summary);
+                setText(bootHistoryView, history);
+            });
+        }).start();
+    }
+
+    private static String bootResultSummary(BootDiag.Result r) {
+        if (!r.present()) return L.t("No boot result yet");
+        StringBuilder sb = new StringBuilder();
+        String title;
+        if (r.success()) title = L.t("Boot succeeded");
+        else if ("returned".equalsIgnoreCase(r.result)) title = L.t("Guest returned to host");
+        else title = L.t("Boot failed");
+        sb.append(title);
+        if (!r.reason.isEmpty()) sb.append(" · ").append(L.t(BootDiag.title(r.reason)));
+        if (!r.detail.isEmpty()) sb.append("\n").append(L.t(r.detail));
+        String adv = BootDiag.advice(r.reason);
+        if (!r.success() && !adv.isEmpty()) sb.append("\n").append(L.t(adv));
+        if (!r.profile.isEmpty()) sb.append("\n").append(L.t("Profile")).append(": ").append(r.profile);
+        if (r.time > 0) sb.append("\n").append(android.text.format.DateFormat
+                .format("MMM d, HH:mm", r.time * 1000L));
+        return sb.toString();
+    }
+
+    private static String bootHistorySummary(String text) {
+        List<String> lines = BootDiag.history(text);
+        if (lines.isEmpty()) return L.t("No boot history yet");
+        StringBuilder sb = new StringBuilder();
+        int start = Math.max(0, lines.size() - 8);
+        for (int i = lines.size() - 1; i >= start; i--) {
+            BootDiag.Result r = BootDiag.parseHistoryLine(lines.get(i));
+            if (!r.present()) continue;
+            if (sb.length() > 0) sb.append('\n');
+            if (r.time > 0) sb.append(android.text.format.DateFormat
+                    .format("MMM d, HH:mm", r.time * 1000L)).append(" · ");
+            if (r.success()) sb.append(L.t("Boot succeeded"));
+            else if ("returned".equalsIgnoreCase(r.result)) sb.append(L.t("Guest returned to host"));
+            else sb.append(L.t("Boot failed"));
+            if (!r.reason.isEmpty()) sb.append(" (").append(L.t(BootDiag.title(r.reason))).append(")");
+            if (!r.profile.isEmpty()) sb.append(" · ").append(r.profile);
+        }
+        return sb.toString();
+    }
+
+    private List<GuestSlots.Slot> slotsList() {
+        return GuestSlots.decode(prefs.getString(GuestSlots.KEY, "[]"));
+    }
+
+    private void saveSlots(List<GuestSlots.Slot> slots) {
+        prefs.edit().putString(GuestSlots.KEY, GuestSlots.encode(slots)).apply();
+    }
+
+    private int slotCount() { return slotsList().size(); }
+
+    private String selectedSlotName() {
+        if (slotPick == null) return "";
+        return slotPick.get();
+    }
+
+    private GuestSlots.Slot selectedSlot() {
+        List<GuestSlots.Slot> list = slotsList();
+        String name = selectedSlotName();
+        if (name.isEmpty() && !list.isEmpty()) {
+            name = list.get(0).name;
+            prefs.edit().putString("slotSelected", name).apply();
+        }
+        return GuestSlots.find(list, name);
+    }
+
+    private void reloadSlots() {
+        final List<GuestSlots.Slot> slots = slotsList();
+        List<String> names = new ArrayList<>();
+        for (GuestSlots.Slot slot : slots) names.add(slot.name);
+        if (slotPick != null) {
+            String sel = prefs.getString("slotSelected", "");
+            if (!names.contains(sel)) sel = names.isEmpty() ? "" : names.get(0);
+            slotPick.set(names, sel);
+            prefs.edit().putString("slotSelected", slotPick.get()).apply();
+        }
+        if (slotsBox == null) return;
+        renderSlotRows(slots, null);
+        new Thread(() -> {
+            List<Long> usage = new ArrayList<>();
+            long totalKb = 0;
+            for (GuestSlots.Slot slot : slots) {
+                long kb = 0;
+                if (slot.udata != null && !slot.udata.isEmpty()) {
+                    String v = Root.run("du -sk '" + S + "/userdata/" + slot.udata + ".img' 2>/dev/null | awk '{print $1}'").trim();
+                    try { kb = Long.parseLong(v); } catch (Exception ignored) {}
+                }
+                usage.add(kb);
+                totalKb += kb;
+            }
+            final List<Long> found = usage;
+            final String line = L.t("Slot usage") + ": " + Names.humanBytes(totalKb * 1024L)
+                    + " · " + slots.size() + (slots.size() == 1 ? " " + L.t("slot") : " " + L.t("slots"));
+            runOnUiThread(() -> {
+                renderSlotRows(slots, found);
+                setText(slotsUsageView, line);
+            });
+        }).start();
+    }
+
+    private void renderSlotRows(List<GuestSlots.Slot> slots, List<Long> usage) {
+        if (slotsBox == null) return;
+        slotsBox.removeAllViews();
+        if (slots.isEmpty()) {
+            slotsBox.addView(m.body("No guest slots yet"));
+            return;
+        }
+        for (int i = 0; i < slots.size(); i++) {
+            GuestSlots.Slot slot = slots.get(i);
+            long kb = usage != null && i < usage.size() ? usage.get(i) : 0;
+            LinearLayout row = vertical();
+            row.setPadding(0, m.dp(8), 0, m.dp(8));
+            LinearLayout top = new LinearLayout(this);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = m.text(slot.name, 15, m.onSurface, 650);
+            top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+            if (slot.hasSnapshot()) {
+                TextView badge = m.text("Snapshot saved", 11, m.onPrimaryContainer, 700);
+                badge.setPadding(m.dp(8), m.dp(4), m.dp(8), m.dp(4));
+                badge.setBackground(m.shape(m.primaryContainer, 10));
+                top.addView(badge);
+            }
+            row.addView(top);
+            TextView summary = m.body(GuestSlots.summary(slot, kb));
+            summary.setTextSize(12);
+            row.addView(summary, lp(-1, -2, 2));
+            slotsBox.addView(row);
+        }
+    }
+
+    private void createSlot(String name) throws Exception {
+        String slotName = GuestSlots.safeName(name);
+        if (slotName.isEmpty()) { log("slot name is empty"); return; }
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        if (GuestSlots.find(list, slotName) != null) { log("a slot named '" + slotName + "' already exists"); return; }
+        String image = imagePick == null ? prefs.getString("image", "") : imagePick.get();
+        if (image.isEmpty()) { log("select a system image first"); return; }
+        if (!Root.run("[ -f '" + S + "/images/" + image + ".raw' ] && echo yes").contains("yes")) {
+            log("image not found: " + image);
+            return;
+        }
+        String ud = GuestSlots.udataName(slotName);
+        if (!Root.run("[ -f '" + S + "/userdata/" + ud + ".img' ] && echo yes").contains("yes")) {
+            doUserdata(ud);
+            if (!Root.run("[ -f '" + S + "/userdata/" + ud + ".img' ] && echo yes").contains("yes")) {
+                log("could not create slot userdata");
+                return;
+            }
+        }
+        long now = System.currentTimeMillis() / 1000L;
+        GuestSlots.Slot slot = new GuestSlots.Slot();
+        slot.name = slotName;
+        slot.image = image;
+        slot.udata = ud;
+        slot.created = now;
+        slot.lastUsed = now;
+        GuestSlots.upsert(list, slot);
+        saveSlots(list);
+        prefs.edit().putString("slotSelected", slotName).apply();
+        log("created slot '" + slotName + "' (" + image + " · " + ud + ")");
+        runOnUiThread(() -> { reloadSlots();
+            if (slotPick != null) slotPick.select(slotName); });
+    }
+
+    private void activateSlot(String name) throws Exception {
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot slot = GuestSlots.find(list, name);
+        if (slot == null) { log("no slot selected"); return; }
+        if (slot.image.isEmpty() || !Root.run("[ -f '" + S + "/images/" + slot.image + ".raw' ] && echo yes").contains("yes")) {
+            log("slot image is missing: " + slot.image);
+            return;
+        }
+        if (!slot.udata.isEmpty() && !Root.run("[ -f '" + S + "/userdata/" + slot.udata + ".img' ] && echo yes").contains("yes")) {
+            log("slot userdata is missing: " + slot.udata);
+            return;
+        }
+        slot.lastUsed = System.currentTimeMillis() / 1000L;
+        saveSlots(list);
+        prefs.edit().putString("image", slot.image).putString("udata", slot.udata)
+                .putString("slotSelected", slot.name).apply();
+        log("activated slot '" + slot.name + "': " + slot.image + " · " + slot.udata);
+        runOnUiThread(() -> { reloadSlots();
+            if (imagePick != null) imagePick.select(slot.image);
+            if (udPick != null && !slot.udata.isEmpty()) udPick.select(slot.udata); });
+    }
+
+    private void snapshotSlot(String name) throws Exception {
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot slot = GuestSlots.find(list, name);
+        if (slot == null) { log("no slot selected"); return; }
+        if (slot.udata.isEmpty() || !Root.run("[ -f '" + S + "/userdata/" + slot.udata + ".img' ] && echo yes").contains("yes")) {
+            log("slot userdata is missing: " + slot.udata);
+            return;
+        }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot snapshot slot"); return; }
+        String dir = GuestSlots.dir(S, slot.name);
+        String snap = GuestSlots.snapshotPath(S, slot.name);
+        Root.run("mkdir -p '" + dir + "'");
+        String out = Root.run("cd '" + S + "/userdata' && " + busyboxCmd() + " tar -czf '" + snap + "' '" + slot.udata + ".img' 2>&1");
+        if (!out.isEmpty()) log(out);
+        if (!Root.run("[ -s '" + snap + "' ] && echo yes").contains("yes")) { log("snapshot failed"); return; }
+        slot.snapshot = System.currentTimeMillis() / 1000L;
+        saveSlots(list);
+        log("snapshot saved for slot '" + slot.name + "' (" + Root.run("stat -c %s '" + snap + "'").trim() + " bytes)");
+        runOnUiThread(this::reloadSlots);
+    }
+
+    private void rollbackSlot(String name) throws Exception {
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot slot = GuestSlots.find(list, name);
+        if (slot == null) { log("no slot selected"); return; }
+        String snap = GuestSlots.snapshotPath(S, slot.name);
+        if (!Root.run("[ -s '" + snap + "' ] && echo yes").contains("yes")) { log("this slot has no snapshot"); return; }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot roll back slot"); return; }
+        String first = Root.run(busyboxCmd() + " tar -tzf '" + snap + "' 2>/dev/null | head -n 1").trim();
+        String entry = Storage.backupImageEntry(first);
+        if (entry.isEmpty()) { log("snapshot does not contain a userdata image: " + first); return; }
+        if (slot.udata.isEmpty()) {
+            slot.udata = GuestSlots.udataName(slot.name);
+            saveSlots(list);
+        }
+        String tmp = S + "/userdata/.rollback-" + slot.name;
+        String restore = "rm -rf '" + tmp + "' && mkdir -p '" + tmp + "' && "
+                + busyboxCmd() + " tar -xzf '" + snap + "' -C '" + tmp + "' 2>/dev/null && "
+                + "[ -f '" + tmp + "/" + entry + "' ] && "
+                + "mv -f '" + tmp + "/" + entry + "' '" + S + "/userdata/" + slot.udata + ".img' "
+                + "&& echo restored";
+        String restored = Root.run(restore);
+        Root.run("rm -rf '" + tmp + "'");
+        if (!restored.contains("restored")) {
+            log("rollback failed; snapshot kept");
+            return;
+        }
+        log("snapshot restored for slot '" + slot.name + "'");
+        runOnUiThread(this::reloadSlots);
+    }
+
+    private void cloneSlot(String from, String to) throws Exception {
+        String target = GuestSlots.safeName(to);
+        if (target.isEmpty()) { log("slot name is empty"); return; }
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot src = GuestSlots.find(list, from);
+        if (src == null) { log("no slot selected"); return; }
+        if (GuestSlots.find(list, target) != null) { log("a slot named '" + target + "' already exists"); return; }
+        GuestSlots.Slot copy = src.copy();
+        copy.name = target;
+        copy.created = System.currentTimeMillis() / 1000L;
+        copy.lastUsed = 0;
+        copy.snapshot = 0;
+        String newUd = GuestSlots.udataName(target);
+        if (!src.udata.isEmpty() && Root.run("[ -f '" + S + "/userdata/" + src.udata + ".img' ] && echo yes").contains("yes")) {
+            Root.run("cp -f '" + S + "/userdata/" + src.udata + ".img' '" + S + "/userdata/" + newUd + ".img'");
+            copy.udata = newUd;
+            String srcSnap = GuestSlots.snapshotPath(S, src.name);
+            if (Root.run("[ -s '" + srcSnap + "' ] && echo yes").contains("yes")) {
+                String dstDir = GuestSlots.dir(S, target);
+                Root.run("mkdir -p '" + dstDir + "' && cp -f '" + srcSnap + "' '" + dstDir + "/snapshot.tgz'");
+                copy.snapshot = src.snapshot > 0 ? src.snapshot : System.currentTimeMillis() / 1000L;
+            }
+        }
+        GuestSlots.upsert(list, copy);
+        saveSlots(list);
+        prefs.edit().putString("slotSelected", target).apply();
+        log("cloned slot '" + src.name + "' to '" + target + "'");
+        runOnUiThread(() -> { reloadSlots();
+            if (slotPick != null) slotPick.select(target); });
+    }
+
+    private void resetSlot(String name) throws Exception {
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot slot = GuestSlots.find(list, name);
+        if (slot == null) { log("no slot selected"); return; }
+        String ud = slot.udata.isEmpty() ? GuestSlots.udataName(slot.name) : slot.udata;
+        Root.run("rm -f '" + S + "/userdata/" + ud + ".img'; rm -rf '" + GuestSlots.dir(S, slot.name) + "'");
+        doUserdata(ud);
+        slot.udata = ud;
+        slot.snapshot = 0;
+        saveSlots(list);
+        log("slot '" + slot.name + "' reset");
+        runOnUiThread(this::reloadSlots);
+    }
+
+    private void deleteSlot(String name) throws Exception {
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        GuestSlots.Slot slot = GuestSlots.find(list, name);
+        if (slot == null) { log("no slot selected"); return; }
+        if (!slot.udata.isEmpty()) deleteUserdataFile(slot.udata);
+        Root.run("rm -rf '" + GuestSlots.dir(S, slot.name) + "'");
+        GuestSlots.remove(list, slot.name);
+        saveSlots(list);
+        if (selectedSlotName().equals(slot.name)) prefs.edit().remove("slotSelected").apply();
+        log("deleted slot '" + slot.name + "'");
+        runOnUiThread(this::reloadSlots);
+    }
+
+    private String shq(String s) {
+        return "'" + (s == null ? "" : s.replace("'", "'\\''")) + "'";
+    }
+
+    private void beginSlotExport() {
+        String name = selectedSlotName();
+        if (name.isEmpty()) { toast("No slot selected"); return; }
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/zip");
+        i.putExtra(Intent.EXTRA_TITLE, "gsiboot-slot-" + GuestSlots.safeName(name) + ".zip");
+        slotExportName = name;
+        startActivityForResult(i, PICK_SLOT_EXPORT);
+    }
+
+    private void exportSlot(Uri uri, String name) throws Exception {
+        GuestSlots.Slot slot = GuestSlots.find(slotsList(), name);
+        if (slot == null) throw new IOException("slot not found");
+        String udPath = S + "/userdata/" + slot.udata + ".img";
+        boolean hasUd = !slot.udata.isEmpty() && Root.run("[ -f '" + udPath + "' ] && echo yes").contains("yes");
+        GuestSlots.Slot meta = slot.copy();
+        if (hasUd) meta.udata = slot.udata;
+        try (OutputStream raw = getContentResolver().openOutputStream(uri, "w")) {
+            if (raw == null) throw new IOException("cannot open destination");
+            try (ZipOutputStream zip = new ZipOutputStream(raw)) {
+                zip.putNextEntry(new ZipEntry("slot.json"));
+                zip.write(GuestSlots.encode(java.util.Collections.singletonList(meta)).getBytes(StandardCharsets.UTF_8));
+                zip.closeEntry();
+                if (hasUd) {
+                    zip.putNextEntry(new ZipEntry("userdata.img"));
+                    Process p = Root.open("cat " + shq(udPath));
+                    try (InputStream in = p.getInputStream()) {
+                        byte[] buf = new byte[1 << 16];
+                        int n;
+                        while ((n = in.read(buf)) > 0) zip.write(buf, 0, n);
+                    }
+                    p.waitFor();
+                    zip.closeEntry();
+                }
+            }
+        }
+    }
+
+    private void importSlot(Uri uri, String requestedName) throws Exception {
+        String target = GuestSlots.safeName(requestedName);
+        if (target.isEmpty()) { log("slot name is empty"); return; }
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        List<GuestSlots.Slot> list = slotsList();
+        if (GuestSlots.find(list, target) != null) { log("a slot named '" + target + "' already exists"); return; }
+        GuestSlots.Slot meta = null;
+        boolean hasUd = false;
+        try (InputStream raw = getContentResolver().openInputStream(uri)) {
+            if (raw == null) throw new IOException("cannot read the selected slot file");
+            BufferedInputStream in = new BufferedInputStream(raw, 1 << 16);
+            in.mark(4);
+            byte[] magic = new byte[4];
+            int mn = in.read(magic);
+            in.reset();
+            boolean isZip = mn == 4 && magic[0] == 'P' && magic[1] == 'K';
+            if (isZip) {
+                ZipInputStream zip = new ZipInputStream(in);
+                ZipEntry e;
+                String ud = GuestSlots.udataName(target);
+                while ((e = zip.getNextEntry()) != null) {
+                    if ("slot.json".equals(e.getName())) {
+                        java.io.ByteArrayOutputStream sb = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = zip.read(buf)) > 0) sb.write(buf, 0, n);
+                        List<GuestSlots.Slot> parsed = GuestSlots.decode(new String(sb.toByteArray(), StandardCharsets.UTF_8));
+                        if (!parsed.isEmpty()) meta = parsed.get(0);
+                    } else if ("userdata.img".equals(e.getName())) {
+                        Root.run("mkdir -p " + S + "/userdata");
+                        String dest = S + "/userdata/" + ud + ".img";
+                        Root.run("rm -f '" + dest + "'");
+                        // Root.pipeTo reads until the entry ends.
+                        Root.pipeTo(zip, dest);
+                        hasUd = Root.run("[ -f '" + dest + "' ] && echo yes").contains("yes");
+                        if (!hasUd) throw new IOException("userdata was not extracted");
+                    }
+                    zip.closeEntry();
+                }
+            } else {
+                java.io.ByteArrayOutputStream sb = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) sb.write(buf, 0, n);
+                List<GuestSlots.Slot> parsed = GuestSlots.decode(new String(sb.toByteArray(), StandardCharsets.UTF_8));
+                if (!parsed.isEmpty()) meta = parsed.get(0);
+            }
+        }
+        if (meta == null && !hasUd) throw new IOException("not a valid GsiBoot slot export");
+        GuestSlots.Slot slot = new GuestSlots.Slot();
+        slot.name = target;
+        slot.image = meta != null && meta.image != null ? meta.image : prefs.getString("image", "");
+        slot.created = System.currentTimeMillis() / 1000L;
+        if (hasUd) slot.udata = GuestSlots.udataName(target);
+        else slot.udata = meta != null && meta.udata != null ? meta.udata : "";
+        if (meta != null && meta.snapshot > 0 && !hasUd) slot.snapshot = meta.snapshot;
+        GuestSlots.upsert(list, slot);
+        saveSlots(list);
+        prefs.edit().putString("slotSelected", target).apply();
+        log("imported slot '" + target + "'" + (hasUd ? " with userdata" : ""));
+        runOnUiThread(() -> { reloadSlots();
+            if (slotPick != null) slotPick.select(target); });
+    }
+
+    // Host apps staging
+
+    private void refreshHostApps() {
+        new Thread(() -> {
+            String text = Root.run("cat " + HostApps.LIST + " 2>/dev/null");
+            List<HostApps.Staged> list = HostApps.parseList(text);
+            StringBuilder sb = new StringBuilder();
+            if (list.isEmpty()) {
+                sb.append(L.t("No apps staged"));
+            } else {
+                sb.append(L.t("Staged")).append(": ").append(list.size());
+                for (HostApps.Staged s : list) {
+                    sb.append("\n· ").append(s.label.isEmpty() ? s.pkg : s.label)
+                            .append(" (").append(s.pkg).append(", ").append(s.files).append(" APK")
+                            .append(s.files == 1 ? "" : "s").append(")");
+                }
+            }
+            final String out = sb.toString();
+            runOnUiThread(() -> setText(hostAppsStatus, out));
+        }).start();
+    }
+
+    private void showHostAppsChooser() {
+        new Thread(() -> {
+            final List<Object[]> choices = new ArrayList<>();
+            final java.util.Set<String> staged = new java.util.HashSet<>();
+            for (HostApps.Staged s : HostApps.parseList(Root.run("cat " + HostApps.LIST + " 2>/dev/null"))) staged.add(s.pkg);
+            try {
+                PackageManager pm = getPackageManager();
+                List<PackageInfo> packages = new ArrayList<>(pm.getInstalledPackages(0));
+                packages.sort((a, b) -> {
+                    String la = "", lb = "";
+                    try { la = pm.getApplicationLabel(a.applicationInfo).toString(); } catch (Exception ignored) {}
+                    try { lb = pm.getApplicationLabel(b.applicationInfo).toString(); } catch (Exception ignored) {}
+                    return la.compareToIgnoreCase(lb);
+                });
+                for (PackageInfo pi : packages) {
+                    ApplicationInfo ai = pi.applicationInfo;
+                    if (ai == null) continue;
+                    if ((ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0) continue;
+                    if (getPackageName().equals(pi.packageName)) continue;
+                    String label;
+                    try { label = pm.getApplicationLabel(ai).toString(); } catch (Exception e) { label = pi.packageName; }
+                    choices.add(new Object[] {pi.packageName, label});
+                }
+            } catch (Exception e) {
+                log("could not list host apps: " + e);
+            }
+            runOnUiThread(() -> showHostAppsDialog(choices, staged));
+        }).start();
+    }
+
+    private void showHostAppsDialog(List<Object[]> choices, java.util.Set<String> staged) {
+        if (choices.isEmpty()) { toast("No installed user apps found"); return; }
+        final Map<String, String> selected = new LinkedHashMap<>();
+        for (Object[] c : choices) if (staged.contains((String) c[0])) selected.put((String) c[0], (String) c[1]);
+        LinearLayout list = vertical();
+        final Dialog[] dlg = new Dialog[1];
+        for (final Object[] c : choices) {
+            final String pkg = (String) c[0], label = (String) c[1];
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, m.dp(8), 0, m.dp(8));
+            LinearLayout col = vertical();
+            col.addView(m.text(label, 15, m.onSurface, 600));
+            col.addView(m.body(pkg), lp(-1, -2, 2));
+            M3Switch sw = new M3Switch(m);
+            sw.setChecked(selected.containsKey(pkg));
+            sw.setListener((s, on) -> {
+                if (on) selected.put(pkg, label);
+                else selected.remove(pkg);
+            });
+            LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-2, -2);
+            sp.leftMargin = m.dp(12);
+            row.addView(sw, sp);
+            list.addView(row);
+        }
+        ScrollView sv = new ScrollView(this);
+        int maxH = Math.min(getResources().getDisplayMetrics().heightPixels * 3 / 5, m.dp(460));
+        sv.setLayoutParams(new android.view.ViewGroup.LayoutParams(-1, maxH));
+        sv.addView(list);
+        // The app list scrolls inside a fixed-height holder.
+        FrameLayout holder = new FrameLayout(this);
+        holder.addView(sv, new FrameLayout.LayoutParams(-1, maxH));
+        LinearLayout box = vertical();
+        box.addView(holder, new LinearLayout.LayoutParams(-1, maxH));
+        dlg[0] = dialog("Choose host apps", null, box, "Stage apps", () -> {
+            final LinkedHashMap<String, String> pick = new LinkedHashMap<>(selected);
+            task("host apps", () -> stageHostApps(pick));
+        }, "Cancel");
+    }
+
+    private void stageHostApps(LinkedHashMap<String, String> selected) throws Exception {
+        if (!Root.available()) { log("root is required to stage host apps"); return; }
+        Root.run("rm -rf " + HostApps.DIR + " " + HostApps.LIST + "; mkdir -p " + HostApps.DIR);
+        StringBuilder listText = new StringBuilder();
+        int staged = 0;
+        PackageManager pm = getPackageManager();
+        for (Map.Entry<String, String> e : selected.entrySet()) {
+            String pkg = e.getKey(), label = e.getValue();
+            String safe = HostApps.safePkg(pkg);
+            String dir = HostApps.DIR + "/" + safe;
+            Root.run("mkdir -p " + dir);
+            List<String> paths = HostApps.parsePmPath(Root.run("pm path " + shq(pkg) + " 2>/dev/null"));
+            if (paths.isEmpty()) {
+                try {
+                    PackageInfo pi = pm.getPackageInfo(pkg, 0);
+                    if (pi.applicationInfo != null && pi.applicationInfo.sourceDir != null) paths.add(pi.applicationInfo.sourceDir);
+                    if (pi.applicationInfo != null && pi.applicationInfo.splitSourceDirs != null) {
+                        paths.addAll(Arrays.asList(pi.applicationInfo.splitSourceDirs));
+                    }
+                } catch (Exception ignored) {}
+            }
+            int copied = 0;
+            java.util.Set<String> names = new java.util.HashSet<>();
+            for (String src : paths) {
+                String apk = HostApps.safeApkName(src);
+                if (!names.add(apk)) continue;
+                if (!Root.run("[ -f " + shq(src) + " ] && echo yes").contains("yes")) continue;
+                Root.run("cp -f " + shq(src) + " " + shq(dir + "/" + apk));
+                if (Root.run("[ -f " + shq(dir + "/" + apk) + " ] && echo yes").contains("yes")) copied++;
+            }
+            if (copied > 0) {
+                listText.append(HostApps.listLine(pkg, label, copied)).append('\n');
+                staged++;
+            } else {
+                Root.run("rm -rf " + shq(dir));
+                log("could not stage " + pkg + " (no APK copied)");
+            }
+        }
+        Root.pipeTo(new ByteArrayInputStream(listText.toString().getBytes(StandardCharsets.UTF_8)), HostApps.LIST);
+        Root.run("chmod -R a+rX " + HostApps.DIR + "; chmod 644 " + HostApps.LIST);
+        log("staged " + staged + " host app(s) for guest install");
+        runOnUiThread(this::refreshHostApps);
+    }
+
+    private void clearHostApps() {
+        Root.run("rm -rf " + HostApps.DIR + " " + HostApps.LIST);
+        log("cleared staged host apps");
+        runOnUiThread(this::refreshHostApps);
     }
 
     // ------------------------------------------------------------------ page 2: Library
@@ -696,7 +1476,14 @@ public class MainActivity extends Activity {
         stRow.addView(btn("Clean temp files", Widgets.TEXT, null, v -> confirm(
             "Remove unfinished downloads, .part files and the app cache? Finished images and userdata are kept.",
             () -> task("clean temp", this::cleanTemporary))), new ViewGroupLP(m.dp(46)));
+        stRow.addView(btn("Find duplicates", Widgets.TEXT, null, v -> task("find duplicates", this::findDuplicates)),
+                new ViewGroupLP(m.dp(46)));
         st.addView(stRow, lp(-1, -2, 14));
+        autoPrune = new M3Switch(m);
+        autoPrune.setChecked(prefs.getBoolean("autoPrune", true));
+        autoPrune.setListener((sw, on) -> prefs.edit().putBoolean("autoPrune", on).apply());
+        st.addView(switchRow("Auto-prune old transfers", "Removes unfinished .part files older than 7 days",
+                autoPrune), lp(-1, -2, 10));
         st.addView(m.body("The image store is /data/local/tmp/gsiboot. Free space is checked before "
                 + "downloads, imports and new partitions."), lp(-1, -2, 8));
         c.addView(st, lp(-1, -2, 10));
@@ -746,6 +1533,7 @@ public class MainActivity extends Activity {
             () -> task("userdata", () -> doUserdata(udPick.get())))), new ViewGroupLP(m.dp(46)));
         udRow.addView(btn("Rename", Widgets.TEXT, null, v -> ask("Rename partition", udPick.get(), n ->
             task("rename", () -> rename("userdata", udPick.get(), ".img", n, "udata")))), new ViewGroupLP(m.dp(46)));
+        udRow.addView(btn("Resize…", Widgets.TEXT, null, v -> askGrowGb(udPick.get())), new ViewGroupLP(m.dp(46)));
         udRow.addView(btn("Delete", Widgets.DANGER, null, v -> confirm(
             "Delete the selected userdata partition? All its apps, accounts and settings are erased and the "
                 + "space is freed. Your phone's real data and the system images are not touched.",
@@ -767,19 +1555,19 @@ public class MainActivity extends Activity {
         bkRow.addView(btn("Backup selected", Widgets.TONAL, null, v -> {
             String name = udPick.get();
             if (name.isEmpty()) { toast("Select a userdata partition first"); return; }
-            confirm("Back up userdata '" + name + "'? This reads the whole partition and can take a few minutes.",
+            confirm(L.f("Back up userdata '%s'? This reads the whole partition and can take a few minutes.", name),
                 () -> task("backup userdata", () -> backupUserdata(name)));
         }), new ViewGroupLP(m.dp(46)));
         bkRow.addView(btn("Restore", Widgets.TEXT, null, v -> {
             String b = backupPick.get();
             if (b.isEmpty()) { toast("No backup selected"); return; }
-            confirm("Restore '" + b + "' over the selected userdata? The current partition file is replaced.",
+            confirm(L.f("Restore '%s' over the selected userdata? The current partition file is replaced.", b),
                 () -> task("restore userdata", () -> restoreUserdata(b)));
         }), new ViewGroupLP(m.dp(46)));
         bkRow.addView(btn("Delete backup", Widgets.DANGER, null, v -> {
             String b = backupPick.get();
             if (b.isEmpty()) return;
-            confirm("Delete backup '" + b + "'?", () -> task("delete backup", () -> deleteBackup(b)));
+            confirm(L.f("Delete backup '%s'?", b), () -> task("delete backup", () -> deleteBackup(b)));
         }), new ViewGroupLP(m.dp(46)));
         bkRow.addView(btn("Import…", Widgets.TEXT, null, v -> pick(PICK_BACKUP_IMPORT)), new ViewGroupLP(m.dp(46)));
         bk.addView(bkRow, lp(-1, -2, 14));
@@ -827,6 +1615,37 @@ public class MainActivity extends Activity {
         sources.addView(m.body("The official default is github.com/Raed3300/gsi-sources. Custom sources can be a URL or a local JSON file."), lp(-1, -2, 8));
         c.addView(sources, lp(-1, -2, 10));
 
+        c.addView(section("Queue"), lp(-2, -2, 16));
+        LinearLayout qc = card(m.containerLow, 28, 18);
+        queueStatus = m.body("No queued downloads");
+        queueStatus.setTextSize(13);
+        qc.addView(queueStatus);
+        Widgets.Flow qr = new Widgets.Flow(this, m.dp(8));
+        qr.addView(btn("Pause queue", Widgets.TONAL, null, v -> { DownloadService.pause(this); refreshQueueUi(); }),
+                new ViewGroupLP(m.dp(46)));
+        qr.addView(btn("Resume queue", Widgets.TONAL, null, v -> { DownloadService.resume(this); refreshQueueUi(); }),
+                new ViewGroupLP(m.dp(46)));
+        qr.addView(btn("Clear queue", Widgets.DANGER, null, v -> confirm(
+                "Remove every queued download and cancel the active one?", () -> {
+                    DownloadService.clearQueue(this);
+                    refreshQueueUi();
+                    renderCatalog();
+                })), new ViewGroupLP(m.dp(46)));
+        qc.addView(qr, lp(-1, -2, 12));
+        queueBox = vertical();
+        qc.addView(queueBox, lp(-1, -2, 6));
+        queueWifiOnly = new M3Switch(m);
+        queueWifiOnly.setChecked(DownloadService.wifiOnly(this));
+        queueWifiOnly.setListener((sw, on) -> {
+            if (queueUiLock) return;
+            DownloadService.setWifiOnly(this, on);
+            if (!on) DownloadService.pump(this);
+            refreshQueueUi();
+        });
+        qc.addView(switchRow("Wi-Fi only", "Wait for Wi-Fi before starting the next download", queueWifiOnly),
+                lp(-1, -2, 10));
+        c.addView(qc, lp(-1, -2, 10));
+
         catalogStatus = m.body("Loading catalog…");
         catalogStatus.setTextSize(14);
         c.addView(catalogStatus, lp(-1, -2, 16));
@@ -837,7 +1656,7 @@ public class MainActivity extends Activity {
         searchBox.setPadding(m.dp(18), 0, m.dp(18), 0);
         searchBox.addView(Widgets.iconView(m, Icon.SEARCH, m.onSurfaceVariant, 22));
         catalogSearchBox = new EditText(this);
-        catalogSearchBox.setHint("Search Android version, variant, source…");
+        setHint(catalogSearchBox, "Search Android version, variant, source…");
         catalogSearchBox.setSingleLine(true);
         catalogSearchBox.setTextSize(16);
         catalogSearchBox.setTextColor(m.onSurface);
@@ -898,7 +1717,7 @@ public class MainActivity extends Activity {
                 ep.leftMargin = m.dp(8);
                 row.addView(enabled, ep);
                 row.addView(btn("Remove", Widgets.DANGER, null, v ->
-                    confirm("Remove the source \"" + s.name + "\"?", () -> {
+                    confirm(L.f("Remove the source \"%s\"?", s.name), () -> {
                         Sources.remove(this, index);
                         rebuildSources();
                         loadCatalog();
@@ -911,9 +1730,9 @@ public class MainActivity extends Activity {
     private void addSourceUrl() {
         LinearLayout box = vertical();
         EditText name = field("", InputType.TYPE_CLASS_TEXT, 0);
-        name.setHint("Source name");
+        setHint(name, "Source name");
         EditText url = field("", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI, 0);
-        url.setHint("https://example.com/sources.json");
+        setHint(url, "https://example.com/sources.json");
         box.addView(name);
         box.addView(url, lp(-1, -2, 10));
         dialog("Add GSI source", null, box, "Add", () -> {
@@ -931,10 +1750,10 @@ public class MainActivity extends Activity {
                     runOnUiThread(() -> {
                         rebuildSources();
                         loadCatalog();
-                        toast(count + " images added");
+                        toastf("%d images added", count);
                     });
                 } catch (Exception e) {
-                    runOnUiThread(() -> toast("Source rejected: " + e.getMessage()));
+                    runOnUiThread(() -> toastf("Source rejected: %s", e.getMessage()));
                 }
             }).start();
         }, "Cancel");
@@ -943,7 +1762,7 @@ public class MainActivity extends Activity {
     private void loadCatalog() {
         if (catalogLoading) return;
         catalogLoading = true;
-        if (catalogStatus != null) catalogStatus.setText("Loading sources…");
+        if (catalogStatus != null) setText(catalogStatus, "Loading sources…");
         new Thread(() -> {
             List<Sources.Entry> entries = new ArrayList<>();
             StringBuilder errors = new StringBuilder();
@@ -968,10 +1787,14 @@ public class MainActivity extends Activity {
             runOnUiThread(() -> {
                 catalogLoading = false;
                 if (catalogStatus == null) return;
-                catalogStatus.setText(found.isEmpty()
-                        ? (error.isEmpty() ? "No images in these sources." : "Could not load: " + error)
-                        : found.size() + " images from " + sourceCount + " source(s)"
-                          + (error.isEmpty() ? "" : " · some sources failed: " + error));
+                String statusText;
+                if (found.isEmpty()) {
+                    statusText = error.isEmpty() ? L.t("No images in these sources.") : L.f("Could not load: %s", error);
+                } else {
+                    statusText = L.f("%d images from %d source(s)", found.size(), sourceCount)
+                            + (error.isEmpty() ? "" : L.f(" · some sources failed: %s", error));
+                }
+                setText(catalogStatus, statusText);
                 catalogEntries.clear();
                 catalogEntries.addAll(found);
                 renderCatalog();
@@ -1015,17 +1838,22 @@ public class MainActivity extends Activity {
             col.addView(m.body(meta.toString()), lp(-2, -2, 2));
             top.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             boolean isSelected = selected.equals(GsiDownload.slug(entry));
-            MorphButton action = btn(isSelected ? "Downloaded" : "Download",
-                    isSelected ? Widgets.TEXT : Widgets.TONAL, null, v -> startCatalogDownload(entry));
+            boolean isQueued = DownloadQueue.contains(DownloadQueue.decode(
+                    prefs.getString(DownloadQueue.KEY, "[]")), GsiDownload.slug(entry));
+            MorphButton action = btn(isSelected ? "Downloaded" : (isQueued ? "Queued" : "Download"),
+                    (isSelected || isQueued) ? Widgets.TEXT : Widgets.TONAL, null, v -> {
+                        if (isQueued) toast("Already queued");
+                        else startCatalogDownload(entry);
+                    });
             LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-2, m.dp(44));
             ap.leftMargin = m.dp(12);
             top.addView(action, ap);
             card.addView(top);
 
             StringBuilder detail = new StringBuilder(entry.source);
-            if (entry.urls.size() > 1) detail.append(" · ").append(entry.urls.size()).append(" mirrors");
+            if (entry.urls.size() > 1) detail.append(" · ").append(entry.urls.size()).append(" ").append(L.t("mirrors"));
             if (entry.verified()) detail.append(" · SHA-256 ✓");
-            else detail.append(" · unverified");
+            else detail.append(" · ").append(L.t("unverified"));
             if (!entry.notes.isEmpty()) detail.append(" · ").append(entry.notes);
             card.addView(m.body(detail.toString()), lp(-1, -2, 8));
             catalogList.addView(card, lp(-1, -2, 10));
@@ -1038,21 +1866,66 @@ public class MainActivity extends Activity {
     }
 
     private void startCatalogDownload(Sources.Entry entry) {
-        if (downloadRunning) {
-            toast("A download is already running");
+        if (DownloadQueue.contains(DownloadQueue.decode(prefs.getString(DownloadQueue.KEY, "[]")), GsiDownload.slug(entry))) {
+            toast("Already queued");
             return;
         }
         String space = entry.size > 0
-                ? "\n\nDownload size: " + Names.humanBytes(entry.size)
-                + ". The download and extraction need free space in the app cache and image store."
-                : "\n\nFree space is checked before the download starts.";
-        confirm("Download " + entry.label() + "?\n\nThe image is written to GsiBoot's private system-image store, "
-                + "not to your phone's system partition." + space, () -> {
-            downloadRunning = true;
-            log("starting download: " + entry.label());
-            if (catalogStatus != null) catalogStatus.setText("Starting " + entry.label() + "…");
-            DownloadService.start(this, entry);
+                ? "\n\n" + L.f("Download size: %s. The download and extraction need free space in the app cache and image store.",
+                        Names.humanBytes(entry.size))
+                : "\n\n" + L.t("Free space is checked before the download starts.");
+        confirm(L.f("Download %s?", entry.label()) + "\n\n"
+                + L.t("The image is written to GsiBoot's private system-image store, not to your phone's system partition.") + space, () -> {
+            log("queued download: " + entry.label());
+            if (DownloadService.enqueue(this, entry)) {
+                if (catalogStatus != null) setText(catalogStatus, L.f("Queued: %s", entry.label()));
+                refreshQueueUi();
+                renderCatalog();
+            } else {
+                toast("Already queued");
+            }
         });
+    }
+
+    private void refreshQueueUi() {
+        if (queueStatus == null) return;
+        List<Sources.Entry> queue = DownloadQueue.decode(prefs.getString(DownloadQueue.KEY, "[]"));
+        boolean paused = prefs.getBoolean(DownloadQueue.PAUSED_KEY, false);
+        boolean wifiOnly = prefs.getBoolean(DownloadQueue.WIFI_KEY, false);
+        boolean wifi = !wifiOnly || DownloadService.isWifi(this);
+        StringBuilder sb = new StringBuilder();
+        sb.append(L.t("Queue")).append(": ").append(queue.size());
+        if (paused) sb.append(" · ").append(L.t("Paused"));
+        if (!wifi) sb.append(" · ").append(L.t("Waiting for Wi-Fi"));
+        sb.append("\n");
+        if (queue.isEmpty()) sb.append(L.t("No queued downloads"));
+        else sb.append(DownloadQueue.summary(queue));
+        setText(queueStatus, sb.toString());
+        if (queueWifiOnly != null) {
+            queueUiLock = true;
+            queueWifiOnly.setChecked(wifiOnly);
+            queueUiLock = false;
+        }
+        if (queueBox != null) {
+            queueBox.removeAllViews();
+            for (final Sources.Entry e : queue) {
+                LinearLayout row = new LinearLayout(this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(0, m.dp(6), 0, m.dp(6));
+                TextView label = m.text(e.label(), 14, m.onSurface, 600);
+                row.addView(label, new LinearLayout.LayoutParams(0, -2, 1));
+                row.addView(btn("Remove", Widgets.TEXT, null, v -> {
+                    List<Sources.Entry> current = DownloadQueue.decode(prefs.getString(DownloadQueue.KEY, "[]"));
+                    if (DownloadQueue.remove(current, GsiDownload.slug(e))) {
+                        prefs.edit().putString(DownloadQueue.KEY, DownloadQueue.encode(current)).apply();
+                        log("removed from queue: " + e.label());
+                    }
+                    refreshQueueUi();
+                    renderCatalog();
+                }), new LinearLayout.LayoutParams(-2, m.dp(36)));
+                queueBox.addView(row);
+            }
+        }
     }
 
     // ------------------------------------------------------------------ page 5: Settings
@@ -1071,6 +1944,7 @@ public class MainActivity extends Activity {
                 + "HyperOS blue accent, flatter cards and fixed rounded buttons. The choice applies to this device."),
                 lp(-1, -2, 12));
         c.addView(ac, lp(-1, -2, 10));
+        c.addView(languageCard(), lp(-1, -2, 0));
 
         c.addView(section("Root method"), lp(-2, -2, 28));
         LinearLayout rc = card(m.containerLow, 28, 18);
@@ -1162,12 +2036,13 @@ public class MainActivity extends Activity {
             settingsLock = false;
         }
         if (busyboxStatus != null) {
-            busyboxStatus.setText(busyboxReady
-                    ? "BusyBox is available" + (busyboxStaged ? " at " + Busybox.STAGE_PATH : " (from the root manager)")
+            setText(busyboxStatus, busyboxReady
+                    ? (busyboxStaged ? L.f("BusyBox is available at %s", Busybox.STAGE_PATH)
+                        : L.t("BusyBox is available (from the root manager)"))
                     : "Not installed yet. Use the button below to download it.");
         }
         if (shizukuStatus != null) {
-            shizukuStatus.setText(isShizukuInstalled() ? "Shizuku is installed." : "Shizuku is not installed.");
+            setText(shizukuStatus, isShizukuInstalled() ? "Shizuku is installed." : "Shizuku is not installed.");
         }
     }
 
@@ -1230,7 +2105,7 @@ public class MainActivity extends Activity {
                 else if (f[0].equals("bundle") && f.length >= 4) bundles.add(f);
             }
         } catch (IOException e) {
-            c.addView(m.body("overlay library missing: " + e), lp(-2, -2, 16));
+            c.addView(m.body(L.f("overlay library missing: %s", e)), lp(-2, -2, 16));
             return c;
         }
         for (String[] f : fixes) if (!groups.containsKey(f[2])) groups.put(f[2], "");
@@ -1283,7 +2158,7 @@ public class MainActivity extends Activity {
         sbox.setPadding(m.dp(18), 0, m.dp(18), 0);
         sbox.addView(Widgets.iconView(m, Icon.SEARCH, m.onSurfaceVariant, 22));
         EditText search = new EditText(this);
-        search.setHint("Search fixes");
+        setHint(search, "Search fixes");
         search.setSingleLine(true);
         search.setTextSize(16);
         search.setTextColor(m.onSurface);
@@ -1360,7 +2235,7 @@ public class MainActivity extends Activity {
             final Runnable update = () -> {
                 int on = 0;
                 for (String id : ids) if (fixBoxes.get(id).isChecked()) on++;
-                badge.setText(on + " / " + ids.size());
+                setText(badge, on + " / " + ids.size());
                 badge.setTextColor(on > 0 ? m.onPrimaryContainer : m.onSurfaceVariant);
                 badge.setBackground(m.shape(on > 0 ? m.primaryContainer : m.containerHighest, 14));
             };
@@ -1510,7 +2385,7 @@ public class MainActivity extends Activity {
         for (Runnable r : headerUpdaters) r.run();
         int on = 0;
         for (M3Switch s : fixBoxes.values()) if (s.isChecked()) on++;
-        if (fixSummary != null) fixSummary.setText(on + " of " + fixBoxes.size() + " fixes enabled");
+        if (fixSummary != null) setText(fixSummary, L.f("%d of %d fixes enabled", on, fixBoxes.size()));
         updateChips();
     }
 
@@ -1584,13 +2459,13 @@ public class MainActivity extends Activity {
         String name = bootProfilePick == null ? "" : bootProfilePick.get();
         BootProfiles.Profile p = BootProfiles.find(this, name);
         if (p == null) {
-            bootProfileStatus.setText("No boot profiles yet. Save the current setup to make switching guests one tap.");
+            setText(bootProfileStatus, "No boot profiles yet. Save the current setup to make switching guests one tap.");
             return;
         }
         String when = p.lastOk > 0
-                ? "Last successful boot: " + android.text.format.DateFormat.format("MMM d, HH:mm", p.lastOk)
-                : "Not marked successful yet";
-        bootProfileStatus.setText(p.summary() + "\n" + when);
+                ? L.f("Last successful boot: %s", android.text.format.DateFormat.format("MMM d, HH:mm", p.lastOk))
+                : L.t("Not marked successful yet");
+        setText(bootProfileStatus, p.summary() + "\n" + when);
     }
 
     private void loadBootProfile() {
@@ -1610,11 +2485,11 @@ public class MainActivity extends Activity {
         Root.setMethod(this, p.rootMethod);
         if (shareMedia != null) shareMedia.setChecked(p.shareMedia);
         if (permissive != null) permissive.setChecked(p.permissive);
-        if (timeoutSec != null) timeoutSec.setText(String.valueOf(p.timeout));
-        if (sizeGb != null) sizeGb.setText(String.valueOf(p.sizeGb));
+        if (timeoutSec != null) setText(timeoutSec, String.valueOf(p.timeout));
+        if (sizeGb != null) setText(sizeGb, String.valueOf(p.sizeGb));
         setSelection(p.fixes);
         refresh();
-        toast("Loaded " + p.name);
+        toastf("Loaded %s", p.name);
     }
 
     private void checkBootResult() {
@@ -1662,7 +2537,10 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ storage manager
 
     private void cleanTemporary() {
-        if (downloadRunning) { log("a download is running; finish or cancel it first"); return; }
+        if (downloadRunning || DownloadQueue.sizeOf(prefs.getString(DownloadQueue.KEY, "[]")) > 0) {
+            log("a download is queued or running; finish or cancel it first");
+            return;
+        }
         Root.run("rm -f " + S + "/images/*.part " + S + "/userdata/*.part " + S + "/backups/*.part; "
                 + "rm -rf " + S + "/apex_cache/* 2>/dev/null");
         File cache = getCacheDir();
@@ -1724,6 +2602,85 @@ public class MainActivity extends Activity {
         log("deleted backup " + backup);
     }
 
+    private void verifyBackup(String backup) throws Exception {
+        if (backup == null || backup.isEmpty()) return;
+        String path = S + "/backups/" + backup;
+        if (!Root.run("[ -f '" + path + "' ] && echo yes").contains("yes")) { log("backup not found: " + backup); return; }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot verify backup"); return; }
+        String bb = busyboxCmd();
+        String first = Root.run(bb + " tar -tzf '" + path + "' 2>/dev/null | head -n 1").trim();
+        String entry = Storage.backupImageEntry(first);
+        if (entry.isEmpty()) { log("backup verification failed: no userdata image in " + backup); return; }
+        String status = Root.run(bb + " tar -tzf '" + path + "' >/dev/null 2>&1; echo $?").trim();
+        if (!"0".equals(status)) { log("backup verification failed: archive read error (" + status + ")"); return; }
+        String count = Root.run(bb + " tar -tzf '" + path + "' 2>/dev/null | grep -c .").trim();
+        log("backup verified: " + backup + " (" + entry + ", " + count + " entries)");
+    }
+
+    private void resizeUserdata(String name, int addGb) throws Exception {
+        if (name == null || name.isEmpty()) return;
+        if (guestRunningOrMounted()) { log("return to the host first"); return; }
+        String path = S + "/userdata/" + name + ".img";
+        if (!Root.run("[ -f '" + path + "' ] && echo yes").contains("yes")) { log("userdata not found: " + name); return; }
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot resize userdata"); return; }
+        String bb = busyboxCmd();
+        String resize = Root.run("if " + bb + " --list 2>/dev/null | grep -qx resize2fs; then echo bb; "
+                + "elif command -v resize2fs >/dev/null 2>&1; then echo sys; else echo none; fi").trim();
+        if ("none".equals(resize)) { log("resize2fs is not available on this ROM"); return; }
+        String sizeText = Root.run("stat -c %s '" + path + "'").trim();
+        long oldBytes;
+        try { oldBytes = Long.parseLong(sizeText); } catch (Exception e) { log("could not read size of " + name); return; }
+        long addBytes = (long) addGb * 1073741824L;
+        long newBytes = oldBytes + addBytes;
+        long newMiB = (newBytes + 1048575L) / 1048576L;
+        log("growing userdata '" + name + "' by " + addGb + " GB (" + Names.humanBytes(oldBytes)
+                + " -> " + Names.humanBytes(newBytes) + ")");
+        String dd = Root.run("dd if=/dev/zero of='" + path + "' bs=1M count=0 seek=" + newMiB
+                + " conv=notrunc 2>&1 | tail -n 2");
+        if (!dd.isEmpty()) log(dd);
+        String fsck = Root.run("if " + bb + " --list 2>/dev/null | grep -qx e2fsck; then " + bb + " e2fsck -fy '"
+                + path + "'; elif command -v e2fsck >/dev/null 2>&1; then e2fsck -fy '" + path
+                + "'; else true; fi 2>&1 | tail -n 4");
+        if (!fsck.isEmpty()) log(fsck);
+        String cmd = "bb".equals(resize) ? bb + " resize2fs '" + path + "'" : "resize2fs '" + path + "'";
+        String out = Root.run(cmd + " 2>&1 | tail -n 6");
+        if (!out.isEmpty()) log(out);
+        log("resize finished; new size " + Names.humanBytes(Long.parseLong(Root.run("stat -c %s '" + path + "'").trim())));
+        runOnUiThread(this::refresh);
+    }
+
+    private void findDuplicates() throws Exception {
+        if (!Busybox.ensure(this, this::log)) { log("BusyBox unavailable; cannot hash files"); return; }
+        String bb = busyboxCmd();
+        String out = Root.run(bb + " sha256sum " + S + "/images/*.raw " + S + "/userdata/*.img " + S + "/backups/*.tgz 2>/dev/null");
+        List<List<String>> groups = Storage.duplicateGroups(out);
+        if (groups.isEmpty()) {
+            log("no duplicate files found by SHA-256");
+            runOnUiThread(() -> toast("No duplicates found"));
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (List<String> group : groups) {
+            if (sb.length() > 0) sb.append("\n\n");
+            for (String path : group) sb.append(path).append('\n');
+        }
+        log("duplicate files:\n" + sb);
+        final String message = sb.toString().trim();
+        runOnUiThread(() -> dialog("Duplicates", message, null, null, null, "Close"));
+    }
+
+    /** Deletes only one named userdata file (used by slot delete). */
+    private void deleteUserdataFile(String name) throws Exception {
+        if (name == null || name.isEmpty()) return;
+        String f = S + "/userdata/" + name + ".img";
+        if (Busybox.ensure(this, this::log)) {
+            String bb = busyboxCmd();
+            Root.run("for b in /sys/block/loop*/loop/backing_file; do case \"$(cat $b 2>/dev/null)\" in *"
+                    + f + "*) " + bb + " losetup -d /dev/block/$(basename $(dirname $(dirname $b)));; esac; done");
+        }
+        Root.run("rm -f '" + f + "'");
+    }
+
     private void importBackup(Uri uri) throws Exception {
         String name = displayName(uri).replaceAll("[^A-Za-z0-9._-]", "_");
         if (!name.endsWith(".tgz") && !name.endsWith(".tar.gz")) name = name + ".tgz";
@@ -1743,12 +2700,13 @@ public class MainActivity extends Activity {
     private void renderStorage(long free, List<Storage.Item> imgs, List<Storage.Item> uds,
                                List<Storage.Item> backups, String usage) {
         if (storageSummary != null) {
-            String text = "Free in the image store: " + (free < 0 ? "unknown" : Names.humanBytes(free));
-            if (!usage.isEmpty()) text += "\n" + usage;
-            text += "\n" + imgs.size() + (imgs.size() == 1 ? " image" : " images")
-                    + " · " + uds.size() + (uds.size() == 1 ? " userdata" : " userdata")
-                    + " · " + backups.size() + (backups.size() == 1 ? " backup" : " backups");
-            storageSummary.setText(text);
+            StringBuilder text = new StringBuilder(L.f("Free in the image store: %s",
+                    free < 0 ? L.t("unknown") : Names.humanBytes(free)));
+            if (!usage.isEmpty()) text.append('\n').append(usage);
+            text.append('\n').append(L.f(imgs.size() == 1 ? "%d image" : "%d images", imgs.size()))
+                    .append(" · ").append(L.f("%d userdata", uds.size()))
+                    .append(" · ").append(L.f(backups.size() == 1 ? "%d backup" : "%d backups", backups.size()));
+            setText(storageSummary, text.toString());
         }
         if (imageManager != null) {
             imageManager.removeAllViews();
@@ -1757,7 +2715,7 @@ public class MainActivity extends Activity {
                 imageManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
                         new String[] {"Use", "Delete"}, new Runnable[] {
                             () -> { prefs.edit().putString("image", it.name).apply(); imagePick.select(it.name); refresh(); },
-                            () -> confirm("Delete image '" + it.name + "'? Boot profiles that use it will need another image.",
+                            () -> confirm(L.f("Delete image '%s'? Boot profiles that use it will need another image.", it.name),
                                     () -> task("delete image", () -> { removeNamed("images", it.name, ".raw"); refresh(); }))
                         }), lp(-1, -2, 6));
             }
@@ -1767,11 +2725,12 @@ public class MainActivity extends Activity {
             if (uds.isEmpty()) udataManager.addView(m.body("No userdata partitions yet."));
             for (Storage.Item it : uds) {
                 udataManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
-                        new String[] {"Use", "Backup", "Delete"}, new Runnable[] {
+                        new String[] {"Use", "Backup", "Resize", "Delete"}, new Runnable[] {
                             () -> { prefs.edit().putString("udata", it.name).apply(); udPick.select(it.name); refresh(); },
-                            () -> confirm("Back up userdata '" + it.name + "'? This can take a few minutes.",
+                            () -> confirm(L.f("Back up userdata '%s'? This can take a few minutes.", it.name),
                                     () -> task("backup userdata", () -> backupUserdata(it.name))),
-                            () -> confirm("Delete userdata '" + it.name + "'? All apps and accounts in it are erased.",
+                            () -> askGrowGb(it.name),
+                            () -> confirm(L.f("Delete userdata '%s'? All apps and accounts in it are erased.", it.name),
                                     () -> task("delete userdata", () -> { doDeleteUserdata(it.name); refresh(); }))
                         }), lp(-1, -2, 6));
             }
@@ -1784,10 +2743,11 @@ public class MainActivity extends Activity {
             if (backups.isEmpty()) backupManager.addView(m.body("No backups yet."));
             for (Storage.Item it : backups) {
                 backupManager.addView(managerRow(it.name, Names.humanBytes(it.size) + " · " + modified(it.modified),
-                        new String[] {"Restore", "Delete"}, new Runnable[] {
-                            () -> confirm("Restore '" + it.name + "' over the selected userdata?",
+                        new String[] {"Restore", "Verify backup", "Delete"}, new Runnable[] {
+                            () -> confirm(L.f("Restore '%s' over the selected userdata?", it.name),
                                     () -> task("restore userdata", () -> restoreUserdata(it.name))),
-                            () -> confirm("Delete backup '" + it.name + "'?",
+                            () -> task("verify backup", () -> verifyBackup(it.name)),
+                            () -> confirm(L.f("Delete backup '%s'?", it.name),
                                     () -> task("delete backup", () -> { deleteBackup(it.name); refresh(); }))
                         }), lp(-1, -2, 6));
             }
@@ -1846,6 +2806,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = vertical();
         root.setBackgroundColor(m.surface);
+        root.setLayoutDirection(L.rtl() ? View.LAYOUT_DIRECTION_RTL : View.LAYOUT_DIRECTION_LTR);
         FrameLayout pages = new FrameLayout(this);
         View[] built = {buildGuestHomePage(), buildGuestRootPage(), buildGuestSettingsPage()};
         for (int i = 0; i < GUEST_PAGES; i++) {
@@ -1978,6 +2939,48 @@ public class MainActivity extends Activity {
                 () -> task("revoke root", () -> revokeAllGuestRoot()))), new ViewGroupLP(m.dp(46)));
         apps.addView(ar, lp(-1, -2, 8));
         c.addView(apps, lp(-1, -2, 10));
+
+        c.addView(section("Pending requests"), lp(-2, -2, 26));
+        LinearLayout reqCard = card(m.containerLow, 24, 14);
+        guestRequests = vertical();
+        reqCard.addView(guestRequests, lp(-1, -2, 4));
+        Widgets.Flow reqRow = new Widgets.Flow(this, m.dp(8));
+        reqRow.addView(btn("Refresh", Widgets.TONAL, null, v -> loadGuestApps()), new ViewGroupLP(m.dp(42)));
+        reqRow.addView(btn("Clear", Widgets.TEXT, null, v -> task("clear requests", () -> {
+            Root.run(": > " + GuestRoot.REQUESTS + "; chmod 666 " + GuestRoot.REQUESTS + " 2>/dev/null");
+            log("pending root requests cleared");
+            loadGuestApps();
+        })), new ViewGroupLP(m.dp(42)));
+        reqCard.addView(reqRow, lp(-1, -2, 8));
+        c.addView(reqCard, lp(-1, -2, 10));
+
+        c.addView(section("Audit log"), lp(-2, -2, 26));
+        LinearLayout auditCard = card(m.containerLow, 24, 14);
+        guestAudit = vertical();
+        auditCard.addView(guestAudit, lp(-1, -2, 4));
+        Widgets.Flow auRow = new Widgets.Flow(this, m.dp(8));
+        auRow.addView(btn("Refresh", Widgets.TONAL, null, v -> loadGuestApps()), new ViewGroupLP(m.dp(42)));
+        auRow.addView(btn("Clear", Widgets.TEXT, null, v -> task("clear audit", () -> {
+            Root.run(": > " + GuestRoot.AUDIT + "; chmod 666 " + GuestRoot.AUDIT + " 2>/dev/null");
+            log("guest root audit cleared");
+            loadGuestApps();
+        })), new ViewGroupLP(m.dp(42)));
+        auditCard.addView(auRow, lp(-1, -2, 8));
+        c.addView(auditCard, lp(-1, -2, 10));
+
+        c.addView(section("Denials"), lp(-2, -2, 26));
+        LinearLayout denialCard = card(m.containerLow, 24, 14);
+        guestDenials = vertical();
+        denialCard.addView(guestDenials, lp(-1, -2, 4));
+        Widgets.Flow deRow = new Widgets.Flow(this, m.dp(8));
+        deRow.addView(btn("Refresh", Widgets.TONAL, null, v -> loadGuestApps()), new ViewGroupLP(m.dp(42)));
+        deRow.addView(btn("Clear", Widgets.TEXT, null, v -> task("clear denials", () -> {
+            Root.run(": > " + GuestRoot.DENIALS + "; chmod 666 " + GuestRoot.DENIALS + " 2>/dev/null");
+            log("guest root denials cleared");
+            loadGuestApps();
+        })), new ViewGroupLP(m.dp(42)));
+        denialCard.addView(deRow, lp(-1, -2, 8));
+        c.addView(denialCard, lp(-1, -2, 10));
         loadGuestApps();
         return c;
     }
@@ -1992,15 +2995,19 @@ public class MainActivity extends Activity {
                 + " · Material 3 uses wallpaper colours, MiuiX the HyperOS blue accent",
                 null, this::showThemeChooser));
         c.addView(ap, lp(-1, -2, 10));
+        c.addView(languageCard(), lp(-1, -2, 0));
 
         c.addView(section("About"), lp(-2, -2, 26));
         LinearLayout ab = card(m.containerLow, 24, 18);
-        ab.addView(m.body("Installed version: " + Diagnostics.version(this)));
-        ab.addView(m.body("Device: " + Build.MANUFACTURER + " " + Build.MODEL
-                + "\nAndroid: " + Build.VERSION.RELEASE + " (SDK " + Build.VERSION.SDK_INT + ")"),
+        ab.addView(m.body(L.f("Installed version: %s", Diagnostics.version(this))));
+        ab.addView(m.body(L.f("Device: %s\nAndroid: %s (SDK %d)",
+                Build.MANUFACTURER + " " + Build.MODEL, Build.VERSION.RELEASE, Build.VERSION.SDK_INT)),
                 lp(-1, -2, 8));
         ab.addView(m.body("Root daemon socket: /data/local/tmp/gsiboot-rootd.sock\n"
-                + "Allowlist: /data/local/tmp/gsiboot-rootd.allow"), lp(-1, -2, 8));
+                + "Allowlist: /data/local/tmp/gsiboot-rootd.allow\n"
+                + "Requests: /data/local/tmp/gsiboot-rootd.requests\n"
+                + "Audit: /data/local/tmp/gsiboot-rootd.audit\n"
+                + "Denials: /data/local/tmp/gsiboot-rootd.denials"), lp(-1, -2, 8));
         ab.addView(btn("Return to host", Widgets.TONAL, new Icon(Icon.HOME, 0),
                 v -> task("return to host", this::doGuestReturn)), lp(-1, m.dp(48), 14));
         c.addView(ab, lp(-1, -2, 10));
@@ -2016,13 +3023,14 @@ public class MainActivity extends Activity {
             final String logTail = Root.run("tail -n 3 /data/local/tmp/gsiboot-rootd.log 2>/dev/null").trim();
             runOnUiThread(() -> {
                 if (guestStatus != null) {
-                    guestStatus.setText(root ? "Guest is running" : "Root daemon is not ready");
+                    setText(guestStatus, root ? "Guest is running" : "Root daemon is not ready");
                 }
                 if (guestRootStatus != null) {
-                    guestRootStatus.setText("Root backend: " + backend
-                            + "\nSELinux: " + (se.isEmpty() ? "unknown" : se)
-                            + "\nDaemon socket: " + (socket ? "answering" : "not answering")
-                            + (logTail.isEmpty() ? "" : "\n" + logTail));
+                    String status = L.f("Root backend: %s", backend)
+                            + "\n" + L.f("SELinux: %s", se.isEmpty() ? L.t("unknown") : se)
+                            + "\n" + L.f("Daemon socket: %s", socket ? L.t("answering") : L.t("not answering"))
+                            + (logTail.isEmpty() ? "" : "\n" + logTail);
+                    setText(guestRootStatus, status);
                 }
             });
         }).start();
@@ -2040,10 +3048,11 @@ public class MainActivity extends Activity {
     }
 
     private void doGuestRootTest() {
-        String out = Root.run("id; getenforce; cat /proc/self/attr/current 2>/dev/null");
+        String out = Root.run("id; getenforce; cat /proc/self/attr/current 2>/dev/null; "
+                + "head -n 5 /data/local/tmp/gsiboot-rootd.log 2>/dev/null");
         log(out);
         runOnUiThread(() -> {
-            if (guestRootStatus != null) guestRootStatus.setText(out);
+            if (guestRootStatus != null) setText(guestRootStatus, out);
         });
     }
 
@@ -2057,14 +3066,21 @@ public class MainActivity extends Activity {
         if (guestApps == null || guestAppsLoading) return;
         guestAppsLoading = true;
         final boolean showSystem = guestShowSystem != null && guestShowSystem.isChecked();
+        final long now = System.currentTimeMillis() / 1000L;
         new Thread(() -> {
             List<GuestApp> rows = new ArrayList<>();
-            java.util.Set<Integer> allowed = new java.util.HashSet<>();
+            java.util.Map<Integer, GuestRoot.Grant> allowed = new HashMap<>();
+            List<GuestRoot.Request> requests = new ArrayList<>();
+            List<String> audit = new ArrayList<>();
+            List<String> denials = new ArrayList<>();
             try {
-                for (String line : Root.run("cat /data/local/tmp/gsiboot-rootd.allow 2>/dev/null").split("\\r?\\n")) {
-                    String[] f = line.trim().split("\\s+");
-                    if (f.length > 0) try { allowed.add(Integer.parseInt(f[0])); } catch (NumberFormatException ignored) {}
+                String allowText = Root.run("cat " + GuestRoot.ALLOW + " 2>/dev/null");
+                for (GuestRoot.Grant g : GuestRoot.parseAllow(allowText, now)) {
+                    if (!g.pkg.isEmpty() || g.uid > 0) allowed.put(g.uid, g);
                 }
+                requests = GuestRoot.parseRequests(Root.run("cat " + GuestRoot.REQUESTS + " 2>/dev/null"));
+                audit = GuestRoot.parseAudit(Root.run("cat " + GuestRoot.AUDIT + " 2>/dev/null"));
+                denials = GuestRoot.parseDenials(Root.run("cat " + GuestRoot.DENIALS + " 2>/dev/null"));
                 PackageManager pm = getPackageManager();
                 for (PackageInfo pi : pm.getInstalledPackages(0)) {
                     ApplicationInfo ai = pi.applicationInfo;
@@ -2081,16 +3097,20 @@ public class MainActivity extends Activity {
                 log("could not list apps: " + e);
             }
             final List<GuestApp> found = rows;
-            final java.util.Set<Integer> granted = allowed;
+            final java.util.Map<Integer, GuestRoot.Grant> granted = allowed;
+            final List<GuestRoot.Request> reqs = requests;
+            final List<String> aud = audit;
+            final List<String> den = denials;
             runOnUiThread(() -> {
                 guestAppsLoading = false;
-                renderGuestApps(found, granted);
+                renderGuestApps(found, granted, now);
+                renderGuestRootExtras(reqs, aud, den);
                 guestRefresh();
             });
         }).start();
     }
 
-    private void renderGuestApps(List<GuestApp> rows, java.util.Set<Integer> allowed) {
+    private void renderGuestApps(List<GuestApp> rows, java.util.Map<Integer, GuestRoot.Grant> allowed, long now) {
         if (guestApps == null) return;
         guestApps.removeAllViews();
         if (rows.isEmpty()) {
@@ -2098,16 +3118,30 @@ public class MainActivity extends Activity {
             return;
         }
         for (GuestApp app : rows) {
+            GuestRoot.Grant g = allowed.get(app.uid);
+            boolean active = g != null && g.active(now);
             LinearLayout row = new LinearLayout(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setPadding(0, m.dp(10), 0, m.dp(10));
             LinearLayout col = vertical();
             col.addView(m.text(app.label, 15, m.onSurface, 650));
-            col.addView(m.body(app.pkg + " · uid " + app.uid + (app.system ? " · system" : "")), lp(-1, -2, 2));
+            String detail = app.pkg + " · uid " + app.uid + (app.system ? " · " + L.t("system") : "");
+            if (active) {
+                detail += " · " + L.t("Granted until") + " " + L.t(GuestRoot.expiryLabel(g.expires, now));
+            } else if (g != null) {
+                detail += " · " + L.t("Expired");
+            }
+            col.addView(m.body(detail), lp(-1, -2, 2));
             row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
             M3Switch sw = new M3Switch(m);
-            sw.setChecked(allowed.contains(app.uid));
-            sw.setListener((s, on) -> setGuestAppRoot(app.uid, app.pkg, on));
+            sw.setChecked(active);
+            sw.setListener((s, on) -> {
+                if (on) requestGuestRoot(app);
+                else task("revoke root", () -> {
+                    setGuestAppRoot(app.uid, app.pkg, null);
+                    loadGuestApps();
+                });
+            });
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-2, -2);
             p.leftMargin = m.dp(12);
             row.addView(sw, p);
@@ -2115,16 +3149,169 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void setGuestAppRoot(int uid, String pkg, boolean on) {
-        String allow = "/data/local/tmp/gsiboot-rootd.allow";
-        String safePkg = pkg.replaceAll("[^A-Za-z0-9._]", "");
-        String cmd = "A=" + allow + "; { grep -v '^" + uid + " ' \"$A\" 2>/dev/null; "
-                + (on ? "echo '" + uid + " " + safePkg + "'" : "true") + "; } > \"$A.tmp\" && "
-                + "mv \"$A.tmp\" \"$A\" && chmod 600 \"$A\"; "
-                + "grep -c . \"$A\" 2>/dev/null";
-        String out = Root.run(cmd);
-        log((on ? "granted root to " : "revoked root from ") + pkg + " (" + out.trim() + " entries)");
-        loadGuestApps();
+    private void renderGuestRootExtras(List<GuestRoot.Request> requests, List<String> audit, List<String> denials) {
+        if (guestRequests != null) {
+            guestRequests.removeAllViews();
+            if (requests.isEmpty()) {
+                guestRequests.addView(m.body("No pending requests"));
+            } else {
+                int start = Math.max(0, requests.size() - 20);
+                for (int i = requests.size() - 1; i >= start; i--) {
+                    final GuestRoot.Request r = requests.get(i);
+                    LinearLayout row = new LinearLayout(this);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, m.dp(6), 0, m.dp(6));
+                    String who = labelForUid(r.uid);
+                    String when = android.text.format.DateFormat.format("MMM d, HH:mm", r.time * 1000L).toString();
+                    LinearLayout col = vertical();
+                    col.addView(m.text(who.isEmpty() ? "uid " + r.uid : who, 14, m.onSurface, 650));
+                    col.addView(m.body(when + " · uid " + r.uid + " · pid " + r.pid), lp(-1, -2, 2));
+                    row.addView(col, new LinearLayout.LayoutParams(0, -2, 1));
+                    Widgets.Flow rf = new Widgets.Flow(this, m.dp(6));
+                    rf.addView(btn("Allow", Widgets.TONAL, null, v -> promptGuestRequest(r)),
+                            new ViewGroupLP(m.dp(34)));
+                    rf.addView(btn("Deny", Widgets.TEXT, null, v -> task("deny request", () -> {
+                        denyGuestRequest(r);
+                        loadGuestApps();
+                    })), new ViewGroupLP(m.dp(34)));
+                    row.addView(rf);
+                    guestRequests.addView(row);
+                }
+            }
+        }
+        if (guestAudit != null) {
+            guestAudit.removeAllViews();
+            if (audit.isEmpty()) {
+                guestAudit.addView(m.body("No audit entries yet"));
+            } else {
+                int start = Math.max(0, audit.size() - 60);
+                for (int i = audit.size() - 1; i >= start; i--) {
+                    guestAudit.addView(m.body(audit.get(i)), lp(-1, -2, 3));
+                }
+            }
+        }
+        if (guestDenials != null) {
+            guestDenials.removeAllViews();
+            if (denials.isEmpty()) {
+                guestDenials.addView(m.body("No denials recorded"));
+            } else {
+                int start = Math.max(0, denials.size() - 40);
+                for (int i = denials.size() - 1; i >= start; i--) {
+                    guestDenials.addView(m.body(denials.get(i)), lp(-1, -2, 3));
+                }
+            }
+        }
+    }
+
+    private String labelForUid(int uid) {
+        try {
+            PackageManager pm = getPackageManager();
+            String[] pkgs = pm.getPackagesForUid(uid);
+            if (pkgs != null && pkgs.length > 0) {
+                try { return pm.getApplicationLabel(pm.getApplicationInfo(pkgs[0], 0)).toString(); }
+                catch (Exception e) { return pkgs[0]; }
+            }
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    private String pkgForUid(int uid) {
+        try {
+            String[] pkgs = getPackageManager().getPackagesForUid(uid);
+            if (pkgs != null && pkgs.length > 0) return pkgs[0];
+        } catch (Exception ignored) {
+        }
+        return "";
+    }
+
+    /** A rejected peer is recorded by rootd; approving it adds an allowlist grant. */
+    private void promptGuestRequest(final GuestRoot.Request r) {
+        final String[] labels = {"Forever", "1 hour", "24 hours", "7 days", "30 days"};
+        LinearLayout box = vertical();
+        final boolean[] chosen = {false};
+        final Dialog[] dlg = new Dialog[1];
+        for (final String label : labels) {
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(m.text(label, 16, m.onSurface, 600), new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnClickListener(v -> {
+                chosen[0] = true;
+                if (dlg[0] != null) dlg[0].dismiss();
+                task("approve request", () -> {
+                    approveGuestRequest(r, label);
+                    loadGuestApps();
+                });
+            });
+            box.addView(row, lp(-1, m.dp(44), 4));
+        }
+        String who = labelForUid(r.uid);
+        dlg[0] = dialog("Allow root request?", (who.isEmpty() ? "uid " + r.uid : who) + " · pid " + r.pid,
+                box, null, null, "Cancel");
+    }
+
+    private void approveGuestRequest(GuestRoot.Request r, String label) throws Exception {
+        setGuestAppRoot(r.uid, pkgForUid(r.uid), label);
+        String current = Root.run("cat " + GuestRoot.REQUESTS + " 2>/dev/null");
+        String updated = GuestRoot.removeRequestsUid(current, r.uid);
+        Root.pipeTo(new ByteArrayInputStream(updated.getBytes(StandardCharsets.UTF_8)), GuestRoot.REQUESTS);
+        Root.run("chmod 666 " + GuestRoot.REQUESTS + " 2>/dev/null");
+        log("approved root request from uid " + r.uid + " (" + label + ")");
+    }
+
+    private void denyGuestRequest(GuestRoot.Request r) throws Exception {
+        String current = Root.run("cat " + GuestRoot.REQUESTS + " 2>/dev/null");
+        String updated = GuestRoot.removeRequest(current, r.time, r.uid, r.pid);
+        Root.pipeTo(new ByteArrayInputStream(updated.getBytes(StandardCharsets.UTF_8)), GuestRoot.REQUESTS);
+        Root.run("chmod 666 " + GuestRoot.REQUESTS + " 2>/dev/null");
+        log("denied root request from uid " + r.uid);
+    }
+
+    private void requestGuestRoot(final GuestApp app) {
+        final String[] labels = {"Forever", "1 hour", "24 hours", "7 days", "30 days"};
+        LinearLayout box = vertical();
+        final boolean[] chosen = {false};
+        final Dialog[] dlg = new Dialog[1];
+        for (final String label : labels) {
+            LinearLayout row = new LinearLayout(this);
+            row.setPadding(m.dp(16), m.dp(14), m.dp(16), m.dp(14));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.addView(m.text(label, 16, m.onSurface, 600), new LinearLayout.LayoutParams(0, -2, 1));
+            row.setOnClickListener(v -> {
+                chosen[0] = true;
+                if (dlg[0] != null) dlg[0].dismiss();
+                task("grant root", () -> {
+                    setGuestAppRoot(app.uid, app.pkg, label);
+                    loadGuestApps();
+                });
+            });
+            box.addView(row, lp(-1, m.dp(44), 4));
+        }
+        dlg[0] = dialog("Grant root for how long?", app.label, box, null, null, "Cancel");
+        dlg[0].setOnDismissListener(d -> {
+            if (!chosen[0]) loadGuestApps();
+        });
+    }
+
+    /** label null revokes the grant; otherwise writes uid package expiry to the allowlist. */
+    private void setGuestAppRoot(int uid, String pkg, String label) throws Exception {
+        String current = Root.run("cat " + GuestRoot.ALLOW + " 2>/dev/null");
+        String updated;
+        if (label == null) {
+            updated = GuestRoot.removeGrant(current, uid);
+        } else {
+            long now = System.currentTimeMillis() / 1000L;
+            GuestRoot.Grant g = new GuestRoot.Grant();
+            g.uid = uid;
+            g.pkg = pkg;
+            g.expires = GuestRoot.expiryFor(label, now);
+            updated = GuestRoot.putGrant(current, g);
+        }
+        Root.pipeTo(new ByteArrayInputStream(updated.getBytes(StandardCharsets.UTF_8)), GuestRoot.ALLOW);
+        Root.run("chmod 600 " + GuestRoot.ALLOW);
+        if (label == null) log("revoked root from " + pkg);
+        else log("granted root to " + pkg + " (" + label + ")");
     }
 
     private void revokeAllGuestRoot() {
@@ -2137,13 +3324,14 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ tasks, log, settings
 
     private void log(String s) {
+        final String line = L.t(s);
         synchronized (history) {
-            history.append(s).append('\n');
+            history.append(line).append('\n');
             if (history.length() > 600_000) history.delete(0, history.length() - 400_000);
         }
         runOnUiThread(() -> {
             if (logView == null) return;
-            logView.append(s + "\n");
+            logView.append(line + "\n");
             if (logScroll != null) logScroll.post(() -> logScroll.fullScroll(View.FOCUS_DOWN));
         });
     }
@@ -2286,7 +3474,7 @@ public class MainActivity extends Activity {
         }
         final int next = step + 1;
         String ok = step == steps.length - 1 ? "Finish" : "Next";
-        dialog("Setup " + (step + 1) + " of " + steps.length, steps[step][1], null, ok, () -> {
+        dialog(L.f("Setup %d of %d", step + 1, steps.length), steps[step][1], null, ok, () -> {
             if (step == 1 || step == 2) showPage(4, true);
             else if (step == 3) showPage(2, true);
             else if (step == 4) showPage(1, true);
@@ -2366,6 +3554,10 @@ public class MainActivity extends Activity {
             final boolean bb = root && Busybox.available();
             final boolean bbStaged = bb && Busybox.present();
             migrateLegacy();
+            if (prefs.getBoolean("autoPrune", true)) {
+                String pruned = Root.run(Storage.pruneCommand(S, 7));
+                if (!pruned.isEmpty()) log(pruned);
+            }
             final List<String> imgs = listNames("images", ".raw"), uds = listNames("userdata", ".img");
             String si = prefs.getString("image", ""), su = prefs.getString("udata", "");
             if (si.isEmpty() || !imgs.contains(si)) si = imgs.isEmpty() ? "" : imgs.get(0);
@@ -2382,8 +3574,13 @@ public class MainActivity extends Activity {
             final long free = FreeSpace.available(S);
             String usage = Root.run("used=$(du -sk " + S + "/images " + S + "/userdata " + S + "/backups 2>/dev/null | "
                     + "awk '{s+=$1} END {print s+0}'); parts=$(ls " + S + "/images/*.part " + S + "/userdata/*.part 2>/dev/null | "
-                    + "grep -c .); echo \"Stored: $((used / 1024)) MB · unfinished: $parts\"");
-            final String usageText = usage.trim();
+                    + "grep -c .); echo \"$((used / 1024)) $parts\"").trim();
+            String usageOut = "";
+            try {
+                String[] uparts = usage.split("\\s+");
+                usageOut = L.f("Stored: %d MB · unfinished: %d", Long.parseLong(uparts[0]), Integer.parseInt(uparts[1]));
+            } catch (Exception ignored) {}
+            final String usageText = usageOut;
             final int nOn = fixSel.isEmpty() ? 0 : fixSel.split(",").length;
             final boolean running = !up.isEmpty();
             final String fsys = size(sys), fud = size(ud), fov = ov.matches("\\d+") ? ov : "0", fse = se;
@@ -2393,7 +3590,7 @@ public class MainActivity extends Activity {
                 udPick.set(uds, prefs.getString("udata", ""));
                 if (imageInfo != null) {
                     String detail = ImageMeta.describe(this, fsi, fsys);
-                    imageInfo.setText(fsi.isEmpty() ? "No image selected."
+                    setText(imageInfo, fsi.isEmpty() ? "No image selected."
                             : (detail.isEmpty() || detail.equals("size none")
                                 ? "Metadata not recorded yet. Tap Verify." : detail));
                 }
@@ -2402,7 +3599,11 @@ public class MainActivity extends Activity {
                 if (fellBack) log("the temporary-root socket stopped answering; using su");
                 refreshSettingsUi();
                 reloadBootProfiles();
+                reloadSlots();
                 renderStorage(free, imageItems, udataItems, backups, usageText);
+                refreshHostApps();
+                refreshQueueUi();
+                loadBootDiag();
                 showStatus(froot, backend, tempRoot, tempSupported, running, fse, fsi, fsys, fsu, fud, nOn, fov);
             });
         }).start();
@@ -2437,15 +3638,15 @@ public class MainActivity extends Activity {
         cookie.setColor(M3.alpha(fg, 0.12f));
         cookieRunning = running;
         cookie.setSpinning(running || busy);
-        heroChip.setText(chipT);
-        heroTitle.setText(title);
-        heroSub.setText(sub);
-        stats.get("root").setText(root ? (tempRoot ? "OK (temporary)" : "OK · " + backend) : "Not available");
-        stats.get("selinux").setText(se);
-        stats.get("image").setText(img.isEmpty() ? "none" : img + " · " + imgSize);
-        stats.get("udata").setText(ud.isEmpty() ? "none" : ud + " · " + udSize);
-        stats.get("fixes").setText(fixOn + " of " + fixBoxes.size() + " enabled");
-        stats.get("overlays").setText(overlays);
+        setText(heroChip, chipT);
+        setText(heroTitle, title);
+        setText(heroSub, sub);
+        setText(stats.get("root"), root ? (tempRoot ? "OK (temporary)" : L.f("OK · %s", backend)) : "Not available");
+        setText(stats.get("selinux"), se);
+        setText(stats.get("image"), img.isEmpty() ? "none" : img + " · " + imgSize);
+        setText(stats.get("udata"), ud.isEmpty() ? "none" : ud + " · " + udSize);
+        setText(stats.get("fixes"), L.f("%d of %d enabled", fixOn, fixBoxes.size()));
+        setText(stats.get("overlays"), overlays);
     }
 
     private static String size(String bytes) {
@@ -2472,7 +3673,7 @@ public class MainActivity extends Activity {
         } else if (req == PICK_OVERLAY) {
             pendingOverlay = uri;
             EditText target = field("", InputType.TYPE_CLASS_TEXT, 0);
-            target.setHint("/system/framework/services.jar");
+            setHint(target, "/system/framework/services.jar");
             dialog("Path inside the guest this file replaces", null, target, "Add", () -> {
                 String t = target.getText().toString().trim();
                 task("overlay", () -> addOverlay(uri, t));
@@ -2482,13 +3683,13 @@ public class MainActivity extends Activity {
                 exportProfiles(uri);
                 toast("Patch profiles exported");
             } catch (Exception e) {
-                toast("Export failed: " + e.getMessage());
+                toastf("Export failed: %s", e.getMessage());
             }
         } else if (req == PICK_IMPORT) {
             try {
                 importProfiles(uri);
             } catch (Exception e) {
-                toast("Import failed: " + e.getMessage());
+                toastf("Import failed: %s", e.getMessage());
             }
         } else if (req == PICK_SOURCES) {
             try {
@@ -2496,9 +3697,9 @@ public class MainActivity extends Activity {
                 Sources.Source source = Sources.importFile(this, uri, name);
                 rebuildSources();
                 loadCatalog();
-                toast("Added source " + source.name);
+                toastf("Added source %s", source.name);
             } catch (Exception e) {
-                toast("Source import failed: " + e.getMessage());
+                toastf("Source import failed: %s", e.getMessage());
             }
         } else if (req == PICK_DIAGNOSTICS) {
             task("diagnostics", () -> {
@@ -2510,6 +3711,16 @@ public class MainActivity extends Activity {
                 importBackup(uri);
                 runOnUiThread(() -> toast("Backup imported"));
             });
+        } else if (req == PICK_SLOT_EXPORT) {
+            final String name = slotExportName;
+            task("export slot", () -> {
+                exportSlot(uri, name);
+                runOnUiThread(() -> toast("Slot exported"));
+            });
+        } else if (req == PICK_SLOT_IMPORT) {
+            String base = displayName(uri).replaceAll("(?i)\\.(zip|json|gslot)$", "");
+            ask("Name for the imported slot", base.isEmpty() ? "slot" : base,
+                    n -> task("import slot", () -> importSlot(uri, n)));
         }
     }
 
@@ -2584,7 +3795,7 @@ public class MainActivity extends Activity {
     }
 
     private void setRootTest(String text) {
-        runOnUiThread(() -> { if (rootTestStatus != null) rootTestStatus.setText(text); });
+        runOnUiThread(() -> { if (rootTestStatus != null) setText(rootTestStatus, text); });
     }
 
     /** Streams the picked file into system.raw, unwrapping archives and sparse images (including 7z). */
@@ -2735,6 +3946,13 @@ public class MainActivity extends Activity {
         BootProfiles.save(this, snapshotProfile("Last boot"));
         if (active.isEmpty() || BootProfiles.find(this, active) == null) active = "Last boot";
         prefs.edit().putString("lastBootProfile", active).apply();
+        if (prefs.getBoolean("autoSnapshot", false)) {
+            GuestSlots.Slot slot = selectedSlot();
+            if (slot != null && !slot.udata.isEmpty()) {
+                try { snapshotSlot(slot.name); }
+                catch (Exception e) { log("auto-snapshot failed: " + e); }
+            }
+        }
         Root.installScripts(this, s -> {});
         writeConfig();
         Root.run("date +%s > " + S + "/boot_attempt");

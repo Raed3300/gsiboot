@@ -8,6 +8,7 @@
   <meta name="theme-color" content="#0d0b12">
   <link rel="icon" href="icon.png">
   <link rel="stylesheet" href="style.css">
+  <script>document.documentElement.classList.add('js');</script>
   <meta property="og:title" content="GsiBoot — Run an Android GSI without flashing">
   <meta property="og:description" content="Boot a full Android GSI as a userspace guest while your real Android stays untouched. Experimental.">
   <meta property="og:type" content="website">
@@ -35,7 +36,7 @@
 <main id="top">
   <div class="wrap">
     <section class="hero" style="border-top: 0;">
-      <div>
+      <div class="hero-copy">
         <span class="eyebrow">GSI guest for rooted ARM64</span>
         <h1>Another Android.<br><span class="g">Zero flashing.</span></h1>
         <p class="tagline">GsiBoot by Kotlin boots a Generic System Image as a userspace guest — its own system, data and APEX — while your real Android and partitions stay untouched.</p>
@@ -43,6 +44,11 @@
         <div class="actions">
           <a class="btn primary" href="https://github.com/Raed3300/gsiboot/releases">Download a build</a>
           <a class="btn ghost" href="https://github.com/Raed3300/gsiboot">View source</a>
+        </div>
+        <div class="stats" aria-label="GsiBoot highlights">
+          <div class="stat"><span class="num" data-count="6">6</span><span>UI languages</span></div>
+          <div class="stat"><span class="num" data-count="5">5</span><span>host pages</span></div>
+          <div class="stat"><span class="num" data-count="3">3</span><span>guest pages</span></div>
         </div>
       </div>
       <div class="hero-art">
@@ -105,6 +111,26 @@
           <h3>Two root modes</h3>
           <p>Use KernelSU/APatch, or let GsiBoot grant itself temporary root with the bundled LSPrivilege exploit.</p>
         </div>
+        <div class="card">
+          <div class="ico">🩺</div>
+          <h3>Boot diagnostics</h3>
+          <p>See why the last boot failed, with advice and a history of recent attempts.</p>
+        </div>
+        <div class="card">
+          <div class="ico">🗂️</div>
+          <h3>Guest slots</h3>
+          <p>Pair each system image with its own userdata, snapshots, clones and exports.</p>
+        </div>
+        <div class="card">
+          <div class="ico">✋</div>
+          <h3>Safe return gesture</h3>
+          <p>Hold Power + Volume Down for 5 seconds, or return automatically on low battery, heat or a dead zygote.</p>
+        </div>
+        <div class="card">
+          <div class="ico">📲</div>
+          <h3>Host apps &amp; languages</h3>
+          <p>Stage host APKs for the guest, and use GsiBoot in Arabic (RTL), Italian, Polish, Chinese or Korean.</p>
+        </div>
       </div>
     </section>
 
@@ -131,7 +157,7 @@
         <span class="kicker">GSI catalog</span>
         <h2>Download images on the phone</h2>
         <p class="lead">The Catalog page reads the official <a href="https://github.com/Raed3300/gsi-sources">gsi-sources</a> <code>sources.json</code>, plus any source URL or local JSON file you add. Images are unpacked on the device — including <code>.xz</code>, <code>.gz</code>, <code>.zip</code>, <code>.tar</code> and <code>.7z</code> — and saved to GsiBoot's private image store. Nested layouts such as <code>system.img.xz</code> inside a zip or a <code>.tar.xz</code> are found automatically. Search by Android version, variant, architecture or source, and filter to entries that publish a SHA-256.</p>
-        <p class="lead">Downloads check free space before starting, resume with HTTP Range, run in a foreground service and can be cancelled. Each entry can list mirror URLs, a size and a SHA-256; a mismatch is rejected before the image is extracted.</p>
+        <p class="lead">Downloads check free space before starting, resume with HTTP Range, run in a foreground service and can be queued, paused, resumed together or limited to Wi-Fi. Each entry can list mirror URLs, a size and a SHA-256; a mismatch is rejected before the image is extracted.</p>
       </div>
       <div class="warn" role="alert">
         <div class="sign">💡</div>
@@ -213,5 +239,61 @@
   </div>
 </footer>
 
+
+<script>
+(function () {
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var selectors = '.hero-copy > *, .hero-art, .warn, section, .card, .shot, .build-grid > div';
+  var items = Array.prototype.slice.call(document.querySelectorAll(selectors));
+  if (reduce) {
+    items.forEach(function (el) { el.classList.add('reveal', 'in'); });
+    document.querySelectorAll('.num[data-count]').forEach(function (el) {
+      el.textContent = el.getAttribute('data-count');
+    });
+    return;
+  }
+  items.forEach(function (el, i) {
+    el.classList.add('reveal');
+    el.style.setProperty('--delay', ((i % 6) * 55) + 'ms');
+  });
+  if ('IntersectionObserver' in window) {
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add('in');
+          io.unobserve(entry.target);
+        }
+      });
+    }, { threshold: 0.12, rootMargin: '0px 0px -30px 0px' });
+    items.forEach(function (el) { io.observe(el); });
+  } else {
+    items.forEach(function (el) { el.classList.add('in'); });
+  }
+  var nums = Array.prototype.slice.call(document.querySelectorAll('.num[data-count]'));
+  function runCounter(el) {
+    if (el.dataset.done) return;
+    el.dataset.done = '1';
+    var target = parseInt(el.getAttribute('data-count'), 10) || 0;
+    var start = performance.now();
+    function step(now) {
+      var t = Math.min(1, (now - start) / 900);
+      var eased = 1 - Math.pow(1 - t, 3);
+      el.textContent = String(Math.round(target * eased));
+      if (t < 1) requestAnimationFrame(step);
+    }
+    requestAnimationFrame(step);
+  }
+  if ('IntersectionObserver' in window) {
+    var cio = new IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) { runCounter(entry.target); cio.unobserve(entry.target); }
+      });
+    }, { threshold: 0.4 });
+    nums.forEach(function (el) { cio.observe(el); });
+  } else {
+    nums.forEach(runCounter);
+  }
+})();
+</script>
 </body>
 </html>

@@ -28,6 +28,7 @@
 #include <sys/types.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_CMD (1024u * 1024u)
@@ -57,8 +58,38 @@ static int log_fd = -1;
  * time, after the daemon has already started). */
 static const char *allowlist_path;
 static const char *app_data_path;
+static const char *requests_path;
+static const char *audit_path;
+static const char *denials_path;
 
-static int uid_listed(uid_t uid) {
+static void log_line(const char *fmt, ...);
+
+static void append_path_line(const char *path, const char *fmt, ...) {
+    if (!path || !*path) return;
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0666);
+    if (fd < 0) return;
+    fchmod(fd, 0666);
+    char buf[512];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    if (n > 0) {
+        size_t len = (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1;
+        (void)write(fd, buf, len);
+    }
+    close(fd);
+}
+
+static void deny_line(const char *kind, uid_t uid, pid_t pid, const char *extra) {
+    time_t now = time(NULL);
+    append_path_line(denials_path, "%ld %s uid=%u pid=%d %s\n", (long)now, kind,
+                     (unsigned)uid, (int)pid, extra ? extra : "");
+    log_line("[!] %s uid=%u pid=%d %s\n", kind, (unsigned)uid, (int)pid, extra ? extra : "");
+}
+
+/* Allowlist line: <uid> [package] [expires-epoch]; expires 0/absent means forever. */
+static int uid_listed(uid_t uid, pid_t pid) {
     if (!allowlist_path) return 0;
     FILE *fp = fopen(allowlist_path, "r");
     if (!fp) return 0;
@@ -67,20 +98,50 @@ static int uid_listed(uid_t uid) {
     while (fgets(line, sizeof(line), fp)) {
         char *end = NULL;
         unsigned long value = strtoul(line, &end, 10);
-        if (end != line && value == (unsigned long)uid) { found = 1; break; }
+        if (end == line || (value != (unsigned long)uid)) continue;
+        if (*end != '\0' && *end != ' ' && *end != '\t' && *end != '\r' && *end != '\n') continue;
+        /* Fields after uid: [package] [expires-epoch]; an omitted or empty package
+         * leaves the expiry as the next numeric token. */
+        char *p = end;
+        while (*p == ' ' || *p == '\t') p++;
+        char tok1[128];
+        size_t t1 = 0;
+        while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n'
+               && t1 + 1 < sizeof(tok1)) {
+            tok1[t1++] = *p++;
+        }
+        tok1[t1] = '\0';
+        while (*p == ' ' || *p == '\t') p++;
+        long expires = 0;
+        if (*p >= '0' && *p <= '9') {
+            expires = strtol(p, NULL, 10);
+        } else if (t1 > 0) {
+            int numeric = 1;
+            for (size_t i = 0; i < t1; i++) {
+                if (tok1[i] < '0' || tok1[i] > '9') { numeric = 0; break; }
+            }
+            if (numeric) expires = strtol(tok1, NULL, 10);
+        }
+        if (expires > 0 && (time_t)expires <= time(NULL)) {
+            char extra[64];
+            snprintf(extra, sizeof(extra), "expired=%ld", expires);
+            deny_line("expired-grant", uid, pid, extra);
+            continue;
+        }
+        found = 1;
+        break;
     }
     fclose(fp);
     return found;
 }
 
-static int caller_allowed(uid_t uid, uid_t allowed_uid) {
+static int caller_allowed(uid_t uid, uid_t allowed_uid, pid_t pid) {
     if (uid == 0 || uid == allowed_uid) return 1;
-    if (!allowlist_path) return 0;
     if (app_data_path) {
         struct stat st;
         if (stat(app_data_path, &st) == 0 && st.st_uid == uid) return 1;
     }
-    return uid_listed(uid);
+    return uid_listed(uid, pid);
 }
 
 static void log_line(const char *fmt, ...) {
@@ -172,10 +233,14 @@ static void serve(int client, uid_t allowed_uid) {
         log_line("[!] peer credential read failed errno=%d\n", errno);
         return;
     }
-    if (!caller_allowed(cred.uid, allowed_uid)) {
+    if (!caller_allowed(cred.uid, allowed_uid, cred.pid)) {
         log_line("[!] rejected peer uid=%u pid=%d\n", (unsigned)cred.uid, (int)cred.pid);
+        append_path_line(requests_path, "%ld %u %d\n", (long)time(NULL), (unsigned)cred.uid, (int)cred.pid);
+        deny_line("rejected-peer", cred.uid, cred.pid, "not-on-allowlist");
         return;
     }
+    append_path_line(audit_path, "%ld uid=%u pid=%d granted\n", (long)time(NULL),
+                     (unsigned)cred.uid, (int)cred.pid);
 
     struct request_header header;
     if (read_full(client, &header, sizeof(header)) != 0) return;
@@ -190,6 +255,17 @@ static void serve(int client, uid_t allowed_uid) {
         return;
     }
     command[header.cmd_len] = '\0';
+    {
+        char safe[240];
+        size_t j = 0;
+        for (size_t i = 0; command[i] && j + 1 < sizeof(safe); i++) {
+            char c = command[i];
+            safe[j++] = (c == '\n' || c == '\r' || c == '|') ? ' ' : c;
+        }
+        safe[j] = '\0';
+        append_path_line(audit_path, "%ld uid=%u pid=%d cmd=%s\n", (long)time(NULL),
+                         (unsigned)cred.uid, (int)cred.pid, safe);
+    }
 
     int input_pipe[2] = {-1, -1};
     int output_pipe[2] = {-1, -1};
@@ -283,6 +359,9 @@ int main(int argc, char **argv) {
     }
     allowlist_path = argc > 4 ? argv[4] : NULL;
     app_data_path = argc > 5 ? argv[5] : NULL;
+    requests_path = argc > 6 ? argv[6] : NULL;
+    audit_path = argc > 7 ? argv[7] : NULL;
+    denials_path = argc > 8 ? argv[8] : NULL;
 
     if (strlen(socket_path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
         fprintf(stderr, "socket path too long\n");

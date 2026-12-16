@@ -3,6 +3,7 @@
 # and a reboot undoes it too because no partition is written.
 . /data/local/tmp/gsiboot/common.sh
 log() { echo "[switch] $*"; }
+rm -f "$STAGE/return_request"
 
 # This script is started by the GsiBoot app, and stopping the host zygote kills
 # that app. Android then kills the app's whole cgroup, which used to take this
@@ -196,6 +197,7 @@ if ! /system/bin/sh "$STAGE/gsi_prepare.sh"; then
     rm -f "$STAGE/selinux_prev"
     # prepare masks the host framework before it can fail later on: give the phone back instead of leaving the
     # host UI dead behind the sleeping stand-in.
+    record_boot_result failed prepare_failed "gsi_prepare.sh failed before the guest launched"
     if grep -q ' /system/bin/app_process64 ' /proc/mounts 2>/dev/null; then
         log "ERROR: prepare failed after the host framework was masked: returning the phone"
         $BB nohup /system/bin/sh "$STAGE/gsi_return.sh" </dev/null >"$STAGE/return_after_failed_prepare.log" 2>&1 &
@@ -723,7 +725,7 @@ chmod 755 "$DATA/gsi_inner.sh" "$DATA/zygote_exec" "$DATA/apexinfo"
 mkdir -p "$DATA/local/tmp"
 [ -f "$STAGE/gsiboot.apk" ] && cp -f "$STAGE/gsiboot.apk" "$DATA/local/tmp/gsiboot.apk" && chmod 644 "$DATA/local/tmp/gsiboot.apk"
 # The guest root daemon and its su client run from the guest's own /data/local/tmp.
-for f in gsiboot-rootd gsibu guest_rootd.sh; do
+for f in gsiboot-rootd gsisu guest_rootd.sh resetprop gsigesture; do
     [ -f "$STAGE/$f" ] && cp -f "$STAGE/$f" "$DATA/local/tmp/$f" && chmod 755 "$DATA/local/tmp/$f"
 done
 
@@ -1024,6 +1026,17 @@ while true; do
         $N /system/bin/am unlock-user 0
         $N /system/bin/am start -a android.intent.action.MAIN -c android.intent.category.HOME
         $N /system/bin/sh /data/local/tmp/guest_helpers.sh storage
+        # Host apps staged by the user (Host apps on the Boot page): install them once the
+        # guest package manager answers, in the background so the launcher is not delayed.
+        if [ -d /data/hostapps ]; then
+            ( for hd in /data/hostapps/*; do
+                [ -d "$hd" ] || continue
+                set -- "$hd"/*.apk
+                [ -f "$1" ] || continue
+                $N /system/bin/pm install-multiple -r -g "$@" >/dev/null 2>&1 || \
+                    $N /system/bin/pm install -r -g "$1" >/dev/null 2>&1
+              done ) &
+        fi
         # Put this app inside the guest so it has a "Return to host" button.
         $N /system/bin/pm install -r -g /data/local/tmp/gsiboot.apk 2>/dev/null
         # The guest copy notices it is a guest from this marker (see GuestMode.java).
@@ -1034,6 +1047,8 @@ while true; do
         # sees this file (MainActivity.checkBootResult).
         P=$(sed -n "s/^BOOT_PROFILE=//p" '"$STAGE"'/config.env 2>/dev/null | head -n 1)
         [ -n "$P" ] && printf "%s\\n" "$P" > '"$STAGE"'/last_success_profile
+        . '"$STAGE"'/common.sh
+        record_boot_result success guest_up "Home screen reached"
         break
     fi
 done' </dev/null >$STAGE/ui_activator.log 2>&1 &
@@ -1109,6 +1124,7 @@ if [ "$THROTTLE" = 1 ] && ov_on smooth_ui; then
     log "smooth_ui: CPU frequency caps lifted (now $(for pol in /sys/devices/system/cpu/cpufreq/policy*; do printf '%s ' $(cat $pol/scaling_max_freq); done))"
 fi
 $BB nohup $BB sh -c '
+. /data/local/tmp/gsiboot/common.sh
 hotcpu=0
 while kill -0 $(cat '"$STAGE"'/takeover.pid 2>/dev/null) 2>/dev/null; do
     hot=; cpumax=0; board=0
@@ -1137,6 +1153,7 @@ while kill -0 $(cat '"$STAGE"'/takeover.pid 2>/dev/null) 2>/dev/null; do
     [ "$b" -gt 450 ] 2>/dev/null && hot="battery $b"
     if [ -n "$hot" ]; then
         echo "$(date) too hot ($hot), reverting" >> '"$STAGE"'/guard.log
+        record_boot_result returned overheat "$hot"
         /system/bin/sh '"$STAGE"'/gsi_return.sh >> '"$STAGE"'/guard.log 2>&1
         exit 0
     fi

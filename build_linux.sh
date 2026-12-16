@@ -39,7 +39,7 @@ if [ -n "$NDK" ]; then
     CC="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang"
     if [ -x "$CC" ]; then
         echo "Building native components with NDK..."
-        for tool in zygote_exec apexinfo renamesoname wdfeed; do
+        for tool in zygote_exec apexinfo renamesoname wdfeed resetprop gsigesture; do
             "$CC" -static -O2 -o "$ROOT/assets/$tool" "$ROOT/native/$tool.c"
         done
 

@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.8 — 2026-12-16
+
+### Boot diagnostics and slots
+
+- The Boot page reads structured `boot_result.env` and `boot_history.txt` files
+  written by the boot scripts. It shows the last result, a readable failure
+  reason with practical advice, the profile and time, and recent attempts.
+- Failure reasons include `zygote_died`, `guest_exited`, `boot_timeout`,
+  `overheat`, `low_battery`, `gesture`, `prepare_failed`, `host_return` and
+  `guest_up`.
+- **Guest slots** pair a system image with its own userdata and an optional
+  snapshot. Create, activate, snapshot, rollback, clone, reset or delete a slot,
+  export/import it as a zip, and optionally auto-snapshot before boot.
+
+### Return gesture, host apps and guest root
+
+- Hold **Power + Volume Down for 5 seconds** inside the guest to return to the
+  host. A small native watcher (`gsigesture`) reads input events without waking
+  the screen. The guard also returns automatically on low battery, sustained
+  high temperature, guest zygote death, guest exit or boot timeout.
+- **Host apps** on the Boot page stages selected host APKs under
+  `/data/local/tmp/gsiboot/hostapps`; they are copied into the guest as
+  `/data/hostapps` and installed by the guest package manager after UI-up.
+- Guest root grants support expiry choices (forever, 1 hour, 24 hours, 7 days,
+  30 days). Rejected peers are recorded as pending requests with Allow/Deny
+  actions; approved commands go to the audit log and SELinux denials are
+  captured for the Root page.
+- `gsiboot-rootd` can run in `u:r:kernel:s0`; the host **SELinux permissive**
+  switch chooses whether the session stays permissive or ends enforcing.
+
+### Storage and downloads
+
+- Userdata can be grown offline (with `resize2fs`), backups can be verified,
+  per-slot usage is shown, SHA-256 duplicate groups can be found, and unfinished
+  `.part` files older than seven days are pruned automatically.
+- Catalog downloads now use a persistent queue: enqueue entries, pause and
+  resume the whole queue, clear it, and optionally wait for Wi-Fi. One transfer
+  runs at a time and paused transfers return to the front of the queue.
+
+### Localization, resetprop and website
+
+- Runtime localization for English, Arabic (with right-to-left layout), Italian,
+  Polish, Chinese and Korean. The language picker is available on both host and
+  guest Settings and follows the phone when set to System language.
+- The app bundles a static ARM64 `resetprop` for temporary-root sessions when no
+  manager binary exists.
+- The project website adds scroll-reveal sections, animated hero and stats
+  counters, with `prefers-reduced-motion` support.
+- Desktop tests expanded to 187 checks covering boot diagnostics, guest slots,
+  guest root parsing/expiry, download queue, host apps, storage helpers and
+  localization/RTL.
+- Version code 10; still signed with the same project key so 0.8 installs as an
+  upgrade over 0.7.
+
+
 ## 0.7 — 2026-12-14
 
 ### Boot profiles and storage
